@@ -2,8 +2,8 @@ import json
 import os
 import requests
 
-API_URL = "https://" + "bloxultra.com" + "/api/values/mm2"
-IMG_BASE = "https://" + "https://githubusercontent.com" + "/sodjrhjso3938/auto-trade-mm2/main/images/"
+API_URL = "https:/bloxultra.com/api/values/mm2"
+IMG_BASE = "https://https://githubusercontent.com/sodjrhjso3938/auto-trade-mm2/main/images/"
 
 IMAGES_DIR = "images"
 os.makedirs(IMAGES_DIR, exist_ok=True)
