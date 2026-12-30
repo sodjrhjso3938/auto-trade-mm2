@@ -1,11 +1,12 @@
 import sys
 from unittest.mock import MagicMock
 
-# Отключаем GUI-зависимости (pyautogui/Xlib), вызывающие сбой на серверах GitHub
 sys.modules["pyautogui"] = MagicMock()
 sys.modules["mouseinfo"] = MagicMock()
 
 import json
+import os
+import subprocess
 import time
 from bs4 import BeautifulSoup
 from seleniumbase import SB
@@ -52,11 +53,32 @@ def parse_items_from_html(html):
                 
     return category_items
 
+def pass_cloudflare(sb):
+    # Пробуем встроенный решатель seleniumbase без pyautogui
+    try:
+        sb.solve_captcha()
+        time.sleep(5)
+    except Exception:
+        pass
+
+    # Если проверка все еще висит, кликаем через системный xdotool в область чекбокса Cloudflare
+    if "Just a moment" in sb.get_title() or "Checking" in sb.get_page_source():
+        try:
+            # Стандартные координаты виджета Cloudflare Turnstile при окне 1920x1080
+            for x, y in [(530, 310), (540, 330), (520, 290), (260, 310)]:
+                subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], check=False)
+                time.sleep(1)
+            time.sleep(6)
+        except Exception:
+            pass
+
 def scrape_supreme():
     items_db = {}
     total_count = 0
 
     with SB(uc=True, test=True, xvfb=True) as sb:
+        sb.set_window_size(1920, 1080)
+        
         for path in PATHS:
             url = BASE_URL + path
             category = path.split("/")[-1]
@@ -64,8 +86,12 @@ def scrape_supreme():
             
             print(f"Загрузка [{category}]: {url}")
             try:
-                sb.uc_open_with_reconnect(url, reconnect_time=8)
-                time.sleep(4)
+                sb.uc_open_with_reconnect(url, reconnect_time=6)
+                time.sleep(3)
+
+                if "Just a moment" in sb.get_title() or "Checking" in sb.get_page_source():
+                    print("   Пробуем пройти капчу Cloudflare...")
+                    pass_cloudflare(sb)
 
                 html = sb.get_page_source()
                 if "Just a moment..." in html or "Checking your browser" in html:
@@ -77,6 +103,7 @@ def scrape_supreme():
                 total_count += len(parsed)
                 print(f"   Найдено предметов: {len(parsed)}")
                 
+                # Если прошли капчу на первой странице, куки сохранятся для остальных
                 time.sleep(2)
                 
             except Exception as e:
