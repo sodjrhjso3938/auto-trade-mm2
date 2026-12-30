@@ -29,34 +29,41 @@ with sync_playwright() as p:
     for category, url in CATEGORIES.items():
         print("Загружаю категорию:", category)
         try:
-            page.goto(url, wait_until="networkidle", timeout=30000)
-            page.wait_for_timeout(3000)
+            # Используем domcontentloaded вместо networkidle, чтобы не ловить тайм-аут на рекламе
+            page.goto(url, wait_until="domcontentloaded", timeout=20000)
+            page.wait_for_timeout(3500)
 
             cards = page.query_selector_all(".item, [class*='card'], [class*='item-box']")
             for card in cards:
                 lines = [line.strip() for line in card.inner_text().split("\n") if line.strip()]
                 if len(lines) >= 2:
                     name = lines[0]
-                    val_str = "0"
+                    val_num = 0
+                    unit_str = "Value"
                     demand_str = "N/A"
                     stability_str = "Stable"
 
                     for line in lines[1:]:
                         if "value" in line.lower():
-                            nums = re.findall(r"[\d,]+", line)
-                            if nums:
-                                val_str = nums[0].replace(",", "")
+                            # Обрабатываем мелкие предметы вида "x4 T1 Legendaries"
+                            if "t1" in line.lower():
+                                val_num = 0
+                                unit_str = line.split("-")[-1].strip()
+                            else:
+                                nums = re.findall(r"[\d,]+", line)
+                                if nums:
+                                    val_num = int(nums[0].replace(",", ""))
                         elif "demand" in line.lower():
                             demand_str = line.split("-")[-1].strip()
                         elif "stability" in line.lower():
                             stability_str = line.split("-")[-1].strip()
 
-                    if val_str != "0":
+                    if val_num > 0 or unit_str != "Value":
                         database.append({
                             "name": name,
                             "category": category,
-                            "value": int(val_str),
-                            "unit": "Value",
+                            "value": val_num,
+                            "unit": unit_str,
                             "demand": demand_str,
                             "stability": stability_str
                         })
@@ -65,7 +72,6 @@ with sync_playwright() as p:
 
     browser.close()
 
-# Если сайт вдруг временно заблокировал запрос, не затираем старый рабочий файл
 if len(database) > 50:
     with open("data.json", "w", encoding="utf-8") as f:
         json.dump(database, f, ensure_ascii=False, indent=2)
