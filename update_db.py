@@ -32,10 +32,16 @@ PATHS = [
     "/mm2/events"
 ]
 
-def parse_items_from_html(html):
+def parse_items_from_html(html, debug=False):
     soup = BeautifulSoup(html, "html.parser")
     lines = [line.strip() for line in soup.get_text("\n").split("\n") if line.strip()]
     
+    if debug:
+        print("--- ТЕКСТ СТРАНИЦЫ (первые 35 строк) ---", flush=True)
+        for idx, l in enumerate(lines[:35]):
+            print(f"{idx}: {l}", flush=True)
+        print("-----------------------------------------", flush=True)
+
     category_items = {}
     for i, line in enumerate(lines):
         if line.startswith("Value -"):
@@ -72,7 +78,7 @@ def scrape_supreme():
     with SB(uc=True, test=True, xvfb=True, proxy="socks5://127.0.0.1:40000") as sb:
         sb.set_window_size(1920, 1080)
         
-        for path in PATHS:
+        for index, path in enumerate(PATHS):
             url = BASE_URL + path
             category = path.split("/")[-1]
             items_db[category] = {}
@@ -80,7 +86,7 @@ def scrape_supreme():
             print(f"Загрузка [{category}]: {url}", flush=True)
             try:
                 sb.uc_open_with_reconnect(url, reconnect_time=5)
-                time.sleep(2)
+                time.sleep(3)
 
                 if "Just a moment" in sb.get_title() or "Checking" in sb.get_page_source():
                     print("   Пробуем пройти капчу Cloudflare...", flush=True)
@@ -91,7 +97,7 @@ def scrape_supreme():
                     print(f"⚠️ Cloudflare не пустил на {url}. Пропускаем...", flush=True)
                     continue
 
-                parsed = parse_items_from_html(html)
+                parsed = parse_items_from_html(html, debug=(index == 0))
                 items_db[category] = parsed
                 total_count += len(parsed)
                 print(f"   Найдено предметов: {len(parsed)}", flush=True)
