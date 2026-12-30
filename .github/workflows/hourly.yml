@@ -18,7 +18,7 @@ jobs:
           python-version: '3.11'
       - run: pip install playwright
       - run: playwright install chromium
-      - run: python update_db.py
+      - run: xvfb-run --auto-servernum python update_db.py
       - run: |
           git config --local user.email "action@github.com"
           git config --local user.name "GitHub Action"
