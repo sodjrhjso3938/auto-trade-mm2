@@ -4,7 +4,10 @@ from unittest.mock import MagicMock
 sys.modules["pyautogui"] = MagicMock()
 sys.modules["mouseinfo"] = MagicMock()
 
+import base64
 import json
+import os
+import re
 import subprocess
 import time
 from seleniumbase import SB
@@ -32,33 +35,86 @@ PATHS = [
     "/mm2/events"
 ]
 
-# JS-скрипт, который выполняется прямо в "консоли" открытой страницы
-JS_EXTRACT_SCRIPT = """
+# JS-скрипт: находит каждую карточку предмета, разбирает все поля и берет ссылку на <img>
+JS_EXTRACT_CARDS = """
 return (() => {
-    const res = {};
-    const text = document.body ? document.body.innerText : "";
-    const lines = text.split('\\n').map(l => l.trim()).filter(Boolean);
+    const results = [];
+    const seen = new Set();
     
-    for (let i = 0; i < lines.length; i++) {
-        if (/^Value\\s*[-:]/i.test(lines[i])) {
-            const val = lines[i].replace(/^Value\\s*[-:]\\s*/i, '').trim();
-            if (!val || i === 0) continue;
-            let name = lines[i - 1];
-            if (/^(Class|Owner|Award)\\s*[-:]/i.test(name) && i >= 2) {
-                name = lines[i - 2];
-            }
-            if (!['Owner -', 'Award -', 'Class -', 'Extra Features:'].includes(name)) {
-                res[name] = val;
-            }
-        }
+    // Ищем блоки-карточки, содержащие Value и картинку
+    const candidates = Array.from(document.querySelectorAll('div, li, article, tr'));
+    
+    for (const el of candidates) {
+        const text = (el.innerText || '').trim();
+        if (!text.includes('Value -') && !text.includes('Value:')) continue;
+        // Отсекаем слишком крупные родительские контейнеры (где больше 1 карточки)
+        const valueMatches = text.match(/Value\\s*[-:]/g);
+        if (!valueMatches || valueMatches.length !== 1) continue;
+        
+        const img = el.querySelector('img');
+        const imgSrc = img ? (img.currentSrc || img.src || '') : '';
+        
+        const lines = text.split('\\n').map(l => l.trim()).filter(Boolean);
+        if (lines.length < 2) continue;
+        
+        // Первая строка — название предмета (очищаем от "| Contains - ...")
+        let rawFirst = lines[0];
+        let name = rawFirst.split('|')[0].trim();
+        if (!name || seen.has(name) || ['Owner -', 'Award -', 'Class -', 'Extra Features:'].includes(name)) continue;
+        
+        // Собираем весь текст карточки в одну строку для точного разбора полей
+        const flat = text.replace(/\\s+/g, ' ');
+        
+        const extractField = (regex) => {
+            const m = flat.match(regex);
+            return m ? m[1].trim() : '';
+        };
+        
+        const val = extractField(/Value\\s*[-:]\\s*(.+?)(?=\\s*(?:Range\\s*[-:]|Stability\\s*[-:]|Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
+        const rangeVal = extractField(/Range\\s*[-:]\\s*(.+?)(?=\\s*(?:Stability\\s*[-:]|Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
+        const stability = extractField(/Stability\\s*[-:]\\s*(.+?)(?=\\s*(?:Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
+        const demand = extractField(/Demand\\s*[-:]\\s*(.+?)(?=\\s*(?:Rarity\\s*[-:]|Stability\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
+        const rarity = extractField(/Rarity\\s*[-:]\\s*(.+?)(?=\\s*(?:Demand\\s*[-:]|Stability\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
+        const contains = extractField(/Contains\\s*[-:]\\s*(.+?)(?=\\s*(?:Value\\s*[-:]|Class\\s*[-:]|\\||$))/i);
+        const changeVal = extractField(/Change in Value\\s*[-:]\\s*(.+?)(?=\\s*(?:Inv\\. Controls|\\||$))/i);
+        
+        if (!val && !rarity) continue;
+        
+        seen.add(name);
+        results.push({
+            name: name,
+            value: val,
+            range: rangeVal,
+            demand: demand,
+            rarity: rarity,
+            stability: stability,
+            contains: contains,
+            change: changeVal,
+            imgUrl: imgSrc
+        });
     }
-    return {
-        items: res,
-        preview: lines.slice(0, 25).join(' | '),
-        totalLines: lines.length
-    };
+    return results;
 })();
 """
+
+# JS-скрипт для скачивания картинки прямо из сессии браузера (в обход Cloudflare)
+JS_DOWNLOAD_IMAGE = """
+const url = arguments[0];
+const callback = arguments[arguments.length - 1];
+fetch(url)
+    .then(r => r.blob())
+    .then(blob => {
+        const reader = new FileReader();
+        reader.onloadend = () => callback(reader.result);
+        reader.readAsDataURL(blob);
+    })
+    .catch(() => callback(null));
+"""
+
+def safe_filename(name):
+    clean = re.sub(r'[\\/*?:"<>|]', "", name).strip()
+    clean = re.sub(r'\s+', "_", clean)
+    return clean or "item"
 
 def pass_cloudflare(sb):
     try:
@@ -74,49 +130,90 @@ def pass_cloudflare(sb):
         time.sleep(4)
 
 def scrape_supreme():
-    items_db = {}
-    total_count = 0
+    all_rows = []
+    downloaded_imgs = 0
 
     with SB(uc=True, test=True, xvfb=True, proxy="socks5://127.0.0.1:40000") as sb:
         sb.set_window_size(1920, 1080)
+        sb.driver.set_script_timeout(20)
 
-        for idx, path in enumerate(PATHS):
+        for path in PATHS:
             url = BASE_URL + path
             category = path.split("/")[-1]
-            items_db[category] = {}
+            cat_img_dir = os.path.join("images", category)
+            os.makedirs(cat_img_dir, exist_ok=True)
 
             print(f"Загрузка [{category}]: {url}", flush=True)
             try:
                 sb.uc_open_with_reconnect(url, reconnect_time=6)
-                time.sleep(4)
+                time.sleep(3)
 
                 if "Just a moment" in sb.get_title() or "Checking" in sb.get_page_source():
                     print("   Пробуем пройти капчу Cloudflare...", flush=True)
                     pass_cloudflare(sb)
 
-                # Ждем появления текста и скроллим страницу
+                # Плавный скролл страницы вниз, чтобы прогрузились lazy-load картинки
+                sb.execute_script("window.scrollTo(0, document.body.scrollHeight / 2);")
+                time.sleep(1)
                 sb.execute_script("window.scrollTo(0, document.body.scrollHeight);")
                 time.sleep(2)
 
-                data = sb.execute_script(JS_EXTRACT_SCRIPT)
-                parsed = data.get("items", {})
-                items_db[category] = parsed
-                total_count += len(parsed)
-                print(f"   Найдено предметов: {len(parsed)} (всего строк на стр: {data.get('totalLines')})", flush=True)
+                html = sb.get_page_source()
+                if "Just a moment..." in html or "Checking your browser" in html:
+                    print(f"⚠️ Cloudflare не пустил на {url}. Пропускаем...", flush=True)
+                    continue
 
-                # Если на первой странице 0 предметов, выводим что именно видит браузер
-                if idx == 0 and len(parsed) == 0:
-                    print(f"   [DEBUG] Текст страницы: {data.get('preview')}", flush=True)
+                cards = sb.execute_script(JS_EXTRACT_CARDS)
+                print(f"   Найдено карточек: {len(cards)}", flush=True)
+
+                for item in cards:
+                    name = item["name"]
+                    img_url = item["imgUrl"]
+                    img_rel_path = ""
+
+                    if img_url and img_url.startswith("http"):
+                        ext = ".png"
+                        if ".webp" in img_url.lower():
+                            ext = ".webp"
+                        elif ".jpg" in img_url.lower() or ".jpeg" in img_url.lower():
+                            ext = ".jpg"
+
+                        fname = safe_filename(name) + ext
+                        img_rel_path = f"images/{category}/{fname}"
+
+                        # Скачиваем картинку только если её еще нет в репозитории
+                        if not os.path.exists(img_rel_path):
+                            data_url = sb.driver.execute_async_script(JS_DOWNLOAD_IMAGE, img_url)
+                            if data_url and "," in data_url:
+                                b64_data = data_url.split(",", 1)[1]
+                                with open(img_rel_path, "wb") as img_f:
+                                    img_f.write(base64.b64decode(b64_data))
+                                downloaded_imgs += 1
+
+                    # Формируем строку ровно в нужном формате списка полей
+                    row = [
+                        category,
+                        name,
+                        item["value"],
+                        item["range"],
+                        item["demand"],
+                        item["rarity"],
+                        item["stability"],
+                        item["contains"],
+                        item["change"],
+                        img_rel_path
+                    ]
+                    all_rows.append(row)
 
                 time.sleep(1)
 
             except Exception as e:
                 print(f"Ошибка при обработке {url}: {e}", flush=True)
 
-    if total_count > 0:
+    if all_rows:
         with open("data.json", "w", encoding="utf-8") as f:
-            json.dump(items_db, f, ensure_ascii=False, indent=2)
-        print(f"✅ Успешно сохранено {total_count} предметов в data.json", flush=True)
+            json.dump(all_rows, f, ensure_ascii=False, indent=2)
+        print(f"✅ Сохранено {len(all_rows)} предметов в data.json (новых картинок: {downloaded_imgs})", flush=True)
     else:
         print("❌ Данные не собраны, файл data.json оставлен без изменений.", flush=True)
 
