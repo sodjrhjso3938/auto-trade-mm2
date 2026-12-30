@@ -5,7 +5,6 @@ sys.modules["pyautogui"] = MagicMock()
 sys.modules["mouseinfo"] = MagicMock()
 
 import json
-import os
 import subprocess
 import time
 from bs4 import BeautifulSoup
@@ -54,23 +53,17 @@ def parse_items_from_html(html):
     return category_items
 
 def pass_cloudflare(sb):
-    # Пробуем встроенный решатель seleniumbase без pyautogui
     try:
         sb.solve_captcha()
-        time.sleep(5)
+        time.sleep(4)
     except Exception:
         pass
 
-    # Если проверка все еще висит, кликаем через системный xdotool в область чекбокса Cloudflare
     if "Just a moment" in sb.get_title() or "Checking" in sb.get_page_source():
-        try:
-            # Стандартные координаты виджета Cloudflare Turnstile при окне 1920x1080
-            for x, y in [(530, 310), (540, 330), (520, 290), (260, 310)]:
-                subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], check=False)
-                time.sleep(1)
-            time.sleep(6)
-        except Exception:
-            pass
+        for x, y in [(530, 310), (540, 330), (520, 290), (260, 310)]:
+            subprocess.run(["xdotool", "mousemove", str(x), str(y), "click", "1"], check=False)
+            time.sleep(1)
+        time.sleep(5)
 
 def scrape_supreme():
     items_db = {}
@@ -103,8 +96,7 @@ def scrape_supreme():
                 total_count += len(parsed)
                 print(f"   Найдено предметов: {len(parsed)}")
                 
-                # Если прошли капчу на первой странице, куки сохранятся для остальных
-                time.sleep(2)
+                time.sleep(1.5)
                 
             except Exception as e:
                 print(f"Ошибка при обработке {url}: {e}")
