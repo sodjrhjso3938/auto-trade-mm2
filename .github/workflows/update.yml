@@ -1,0 +1,39 @@
+name: Hourly MM2 Update
+
+on:
+  schedule:
+    - cron: '15 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  update-values:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install dependencies
+        run: |
+          pip install -r requirements.txt
+          playwright install chromium
+          playwright install-deps chromium
+
+      - name: Run scraper
+        run: python update_db.py
+
+      - name: Commit and push updated data
+        run: |
+          git config --local user.email "41898282+github-actions[bot]@https://github.com"
+          git config --local user.name "github-actions[bot]"
+          touch data.json
+          git add data.json
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update MM2 values" && git push)
