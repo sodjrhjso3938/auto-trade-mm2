@@ -1,3 +1,10 @@
+import sys
+from unittest.mock import MagicMock
+
+# Отключаем GUI-зависимости (pyautogui/Xlib), вызывающие сбой на серверах GitHub
+sys.modules["pyautogui"] = MagicMock()
+sys.modules["mouseinfo"] = MagicMock()
+
 import json
 import time
 from bs4 import BeautifulSoup
