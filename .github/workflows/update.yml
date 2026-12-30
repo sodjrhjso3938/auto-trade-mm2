@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   update-values:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-22.04
 
     steps:
       - name: Checkout repository
@@ -28,7 +28,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run scraper
-        run: xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python update_db.py
+        run: python update_db.py
 
       - name: Commit and push updated data
         run: |
