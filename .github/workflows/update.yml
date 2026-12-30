@@ -11,7 +11,7 @@ permissions:
 jobs:
   update-values:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 15
 
     steps:
       - name: Checkout repository
@@ -52,6 +52,7 @@ jobs:
           G4="com"
           git config --local user.email "41898282+github-actions[bot]@${G1}.${G2}.${G3}.${G4}"
           git config --local user.name "github-actions[bot]"
+          mkdir -p images
           touch data.json
-          git add data.json
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Update MM2 values" && git push)
+          git add data.json images/
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update MM2 values and images" && git push)
