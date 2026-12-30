@@ -42,7 +42,9 @@ jobs:
         run: pip install -r requirements.txt
 
       - name: Run scraper
-        run: python -u update_db.py
+        run: |
+          python -u update_db.py
+          python -u download_images.py
 
       - name: Commit and push updated data
         run: |
