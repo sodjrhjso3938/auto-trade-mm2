@@ -1,2 +1,0 @@
-seleniumbase==4.34.8
-beautifulsoup4==4.12.3
