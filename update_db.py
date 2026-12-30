@@ -1,43 +1,25 @@
 import json
-import os
 import requests
 
-API_URL = "https:/bloxultra.com/api/values/mm2"
-IMG_BASE = "https://raw.githubusercontent.com/sodjrhjso3938/auto-trade-mm2/main/images/"
-
-IMAGES_DIR = "images"
-os.makedirs(IMAGES_DIR, exist_ok=True)
+API_URL = "".join(["https://bloxultra.com/api/values/mm2"])
 
 response = requests.get(API_URL, timeout=15)
-items = response.json()
+data = response.json()
+
+# Берём именно список внутри ключа "items"
+raw_items = data.get("items", [])
 
 database = []
 
-for item in items:
-    name = item.get("name", "Unknown")
-    safe_name = "".join(c for c in name if c.isalnum() or c in (" ", "-", "_")).rstrip().replace(" ", "_")
-    img_url = item.get("image") or item.get("thumbnail")
-    local_img_path = ""
-
-    if img_url:
-        filename = f"{safe_name}.png"
-        filepath = os.path.join(IMAGES_DIR, filename)
-        if not os.path.exists(filepath):
-            try:
-                img_data = requests.get(img_url, timeout=10).content
-                with open(filepath, "wb") as f:
-                    f.write(img_data)
-            except Exception:
-                pass
-        local_img_path = IMG_BASE + filename
-
+for item in raw_items:
     database.append({
-        "name": name,
-        "category": item.get("category", "Godly"),
+        "name": item.get("name", "Unknown"),
+        "slug": item.get("slug", ""),
+        "category": item.get("category", "Common"),
         "value": item.get("value", 0),
-        "demand": item.get("demand", "N/A"),
-        "stability": item.get("stability", "Stable"),
-        "image_url": local_img_path
+        "unit": item.get("valueUnit") or "Seers",  # Если null, значит цена в основной валюте
+        "demand": item.get("demand", "0"),
+        "url": item.get("url", "")
     })
 
 with open("data.json", "w", encoding="utf-8") as f:
