@@ -21,11 +21,11 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install dependencies
+      - name: Install dependencies and Chrome
         run: |
+          sudo apt-get update
+          sudo apt-get install -y xvfb libxi6 libgconf-2-4
           pip install -r requirements.txt
-          playwright install chromium
-          playwright install-deps chromium
 
       - name: Run scraper
         run: python update_db.py
