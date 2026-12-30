@@ -1,15 +1,12 @@
 import sys
 from unittest.mock import MagicMock
 
-# Отключаем GUI-модули, вызывающие сбой Xlib на серверах GitHub
 sys.modules["pyautogui"] = MagicMock()
 sys.modules["mouseinfo"] = MagicMock()
 
 import json
-import re
 import subprocess
 import time
-from bs4 import BeautifulSoup
 from seleniumbase import SB
 
 P_PROTO = "https"
@@ -35,41 +32,33 @@ PATHS = [
     "/mm2/events"
 ]
 
-def parse_items_from_html(html):
-    soup = BeautifulSoup(html, "html.parser")
-    category_items = {}
-
-    # 1. Пробуем парсить через карточки предметов (актуальная верстка Supreme Values)
-    cards = soup.select(".item, .item-card, .card, [class*='item']")
-    for card in cards:
-        text = card.get_text("\n", strip=True)
-        if "Value" in text:
-            lines = [l.strip() for l in text.split("\n") if l.strip()]
-            name = None
-            val = None
-            for line in lines:
-                if line.startswith("Value"):
-                    val = re.sub(r"^Value\s*[-:]\s*", "", line).strip()
-                elif not name and not line.startswith(("Class", "Owner", "Award", "Rarity", "Demand", "Stability")):
-                    name = line
-            if name and val and name != val:
-                category_items[name] = val
-
-    # 2. Если карточки не сработали, идем по сплошному тексту страницы
-    if not category_items:
-        lines = [line.strip() for line in soup.get_text("\n").split("\n") if line.strip()]
-        for i, line in enumerate(lines):
-            if re.match(r"^Value\s*[-:]", line):
-                val = re.sub(r"^Value\s*[-:]\s*", "", line).strip()
-                if not val or i == 0:
-                    continue
-                name = lines[i - 1]
-                if name.startswith(("Class", "Owner", "Award")) and i >= 2:
-                    name = lines[i - 2]
-                if name not in ["Owner -", "Award -", "Class -", "Extra Features:"]:
-                    category_items[name] = val
-
-    return category_items
+# JS-скрипт, который выполняется прямо в "консоли" открытой страницы
+JS_EXTRACT_SCRIPT = """
+return (() => {
+    const res = {};
+    const text = document.body ? document.body.innerText : "";
+    const lines = text.split('\\n').map(l => l.trim()).filter(Boolean);
+    
+    for (let i = 0; i < lines.length; i++) {
+        if (/^Value\\s*[-:]/i.test(lines[i])) {
+            const val = lines[i].replace(/^Value\\s*[-:]\\s*/i, '').trim();
+            if (!val || i === 0) continue;
+            let name = lines[i - 1];
+            if (/^(Class|Owner|Award)\\s*[-:]/i.test(name) && i >= 2) {
+                name = lines[i - 2];
+            }
+            if (!['Owner -', 'Award -', 'Class -', 'Extra Features:'].includes(name)) {
+                res[name] = val;
+            }
+        }
+    }
+    return {
+        items: res,
+        preview: lines.slice(0, 25).join(' | '),
+        totalLines: lines.length
+    };
+})();
+"""
 
 def pass_cloudflare(sb):
     try:
@@ -91,7 +80,7 @@ def scrape_supreme():
     with SB(uc=True, test=True, xvfb=True, proxy="socks5://127.0.0.1:40000") as sb:
         sb.set_window_size(1920, 1080)
 
-        for path in PATHS:
+        for idx, path in enumerate(PATHS):
             url = BASE_URL + path
             category = path.split("/")[-1]
             items_db[category] = {}
@@ -99,25 +88,25 @@ def scrape_supreme():
             print(f"Загрузка [{category}]: {url}", flush=True)
             try:
                 sb.uc_open_with_reconnect(url, reconnect_time=6)
-                time.sleep(3)
+                time.sleep(4)
 
                 if "Just a moment" in sb.get_title() or "Checking" in sb.get_page_source():
                     print("   Пробуем пройти капчу Cloudflare...", flush=True)
                     pass_cloudflare(sb)
 
-                # Прокручиваем страницу вниз, чтобы подгрузились все JS-блоки
+                # Ждем появления текста и скроллим страницу
                 sb.execute_script("window.scrollTo(0, document.body.scrollHeight);")
-                time.sleep(1.5)
+                time.sleep(2)
 
-                html = sb.get_page_source()
-                if "Just a moment..." in html or "Checking your browser" in html:
-                    print(f"⚠️ Cloudflare не пустил на {url}. Пропускаем...", flush=True)
-                    continue
-
-                parsed = parse_items_from_html(html)
+                data = sb.execute_script(JS_EXTRACT_SCRIPT)
+                parsed = data.get("items", {})
                 items_db[category] = parsed
                 total_count += len(parsed)
-                print(f"   Найдено предметов: {len(parsed)}", flush=True)
+                print(f"   Найдено предметов: {len(parsed)} (всего строк на стр: {data.get('totalLines')})", flush=True)
+
+                # Если на первой странице 0 предметов, выводим что именно видит браузер
+                if idx == 0 and len(parsed) == 0:
+                    print(f"   [DEBUG] Текст страницы: {data.get('preview')}", flush=True)
 
                 time.sleep(1)
 
