@@ -49,7 +49,7 @@ def scrape_supreme():
     items_db = {}
     total_count = 0
 
-    with SB(uc=True, test=True) as sb:
+    with SB(uc=True, test=True, xvfb=True) as sb:
         for path in PATHS:
             url = BASE_URL + path
             category = path.split("/")[-1]
