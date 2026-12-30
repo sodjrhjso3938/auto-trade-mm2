@@ -28,7 +28,7 @@ jobs:
           pip install -r requirements.txt
 
       - name: Run scraper
-        run: python update_db.py
+        run: xvfb-run --auto-servernum --server-args="-screen 0 1920x1080x24" python update_db.py
 
       - name: Commit and push updated data
         run: |
