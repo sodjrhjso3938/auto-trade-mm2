@@ -35,94 +35,92 @@ PATHS = [
     "/mm2/events"
 ]
 
-# JS-скрипт: находит каждую отдельную карточку через её ценник, игнорируя верхнюю панель инвентаря
 JS_EXTRACT_CARDS = """
 return (() => {
     const results = [];
     const seen = new Set();
     
-    // Ищем все элементы, где напрямую написан ценник "Value -" или "Value:"
-    const allEls = Array.from(document.querySelectorAll('*'));
-    const valueNodes = allEls.filter(el => {
-        if (el.children.length > 3) return false;
-        const t = (el.innerText || '').trim();
-        return /^Value\\s*[-:]/i.test(t);
-    });
+    const imgMap = new Map();
+    const allImgs = Array.from(document.querySelectorAll('img'));
+    for (const img of allImgs) {
+        let src = img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.currentSrc || img.src || '';
+        if (!src || src.startsWith('data:')) continue;
+        if (src.startsWith('/')) src = window.location.origin + src;
+        
+        let parent = img.parentElement;
+        for (let d = 0; d < 4 && parent; d++) {
+            const pText = (parent.innerText || '').trim();
+            if (pText.includes('Value') && (pText.match(/Value\\s*[-:]/gi) || []).length === 1) {
+                const firstLine = pText.split('\\n')[0].split('|')[0].trim();
+                if (firstLine && !imgMap.has(firstLine)) {
+                    imgMap.set(firstLine, src);
+                }
+                break;
+            }
+            parent = parent.parentElement;
+        }
+    }
 
-    for (const vNode of valueNodes) {
-        // Поднимаемся вверх по дереву, чтобы найти общую карточку предмета (с картинкой и названием)
-        let card = vNode.parentElement;
-        let foundCard = null;
-        
-        for (let depth = 0; depth < 6 && card; depth++) {
-            const text = (card.innerText || '').trim();
-            // Если поднялись слишком высоко и захватили шапку инвентаря или соседнюю карточку — стоп
-            if (text.includes('Your Inventory Value') || text.includes('MAIN PAGES')) break;
+    const text = document.body ? document.body.innerText : "";
+    const lines = text.split('\\n').map(l => l.trim()).filter(Boolean);
+    
+    const ignoreNames = new Set([
+        'Owner -', 'Award -', 'Class -', 'Extra Features:', 
+        'Your Inventory Value:', 'MAIN PAGES:', 'TRADING:', 'CATEGORIES:'
+    ]);
+
+    for (let i = 0; i < lines.length; i++) {
+        if (/Value\\s*[-:]/i.test(lines[i])) {
+            const curLine = lines[i];
+            if (curLine.includes('Your Inventory Value')) continue;
             
-            const vCount = (text.match(/Value\\s*[-:]/gi) || []).length;
-            if (vCount > 1) break;
-            
-            const img = card.querySelector('img');
-            const lines = text.split('\\n').map(l => l.trim()).filter(Boolean);
-            
-            if (img && lines.length >= 2) {
-                foundCard = card;
+            let name = '';
+            if (!/^Value\\s*[-:]/i.test(curLine) && curLine.includes('|')) {
+                name = curLine.split('|')[0].trim();
+            } else if (i > 0) {
+                name = lines[i - 1].split('|')[0].trim();
+                if (/^(Class|Owner|Award|Contains)\\s*[-:]/i.test(name) && i >= 2) {
+                    name = lines[i - 2].split('|')[0].trim();
+                }
             }
-            card = card.parentElement;
+            
+            if (!name || seen.has(name) || ignoreNames.has(name) || name.length > 60) continue;
+            
+            const block = lines.slice(Math.max(0, i - 2), Math.min(lines.length, i + 6)).join(' | ');
+            
+            const extract = (rx) => {
+                const m = block.match(rx);
+                return m ? m[1].trim() : '';
+            };
+            
+            const val = extract(/Value\\s*[-:]\\s*(.+?)(?=\\s*(?:Range\\s*[-:]|Stability\\s*[-:]|Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
+            if (!val || val === '[N/A] View Inventory') continue;
+            
+            const rangeVal = extract(/Range\\s*[-:]\\s*(.+?)(?=\\s*(?:Stability\\s*[-:]|Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
+            const stability = extract(/Stability\\s*[-:]\\s*(.+?)(?=\\s*(?:Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
+            const demand = extract(/Demand\\s*[-:]\\s*(.+?)(?=\\s*(?:Rarity\\s*[-:]|Stability\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
+            const rarity = extract(/Rarity\\s*[-:]\\s*(.+?)(?=\\s*(?:Demand\\s*[-:]|Stability\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
+            const contains = extract(/Contains\\s*[-:]\\s*(.+?)(?=\\s*(?:Value\\s*[-:]|Class\\s*[-:]|\\||$))/i);
+            const changeVal = extract(/Change in Value\\s*[-:]\\s*(.+?)(?=\\s*(?:Inv\\. Controls|\\||$))/i);
+            
+            seen.add(name);
+            results.push({
+                name: name,
+                value: val,
+                range: rangeVal,
+                demand: demand,
+                rarity: rarity,
+                stability: stability,
+                contains: contains,
+                change: changeVal,
+                imgUrl: imgMap.get(name) || ''
+            });
         }
-        
-        if (!foundCard) continue;
-        
-        const text = (foundCard.innerText || '').trim();
-        const lines = text.split('\\n').map(l => l.trim()).filter(Boolean);
-        
-        let name = lines[0].split('|')[0].trim();
-        if (!name || seen.has(name)) continue;
-        if (['Owner -', 'Award -', 'Class -', 'Extra Features:', 'Your Inventory Value:'].includes(name)) continue;
-        
-        const img = foundCard.querySelector('img');
-        let imgSrc = '';
-        if (img) {
-            imgSrc = img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.currentSrc || img.src || '';
-            if (imgSrc.startsWith('/')) {
-                imgSrc = window.location.origin + imgSrc;
-            }
-        }
-        
-        const flat = text.replace(/\\s+/g, ' ');
-        const extractField = (regex) => {
-            const m = flat.match(regex);
-            return m ? m[1].trim() : '';
-        };
-        
-        const val = extractField(/Value\\s*[-:]\\s*(.+?)(?=\\s*(?:Range\\s*[-:]|Stability\\s*[-:]|Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
-        const rangeVal = extractField(/Range\\s*[-:]\\s*(.+?)(?=\\s*(?:Stability\\s*[-:]|Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
-        const stability = extractField(/Stability\\s*[-:]\\s*(.+?)(?=\\s*(?:Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
-        const demand = extractField(/Demand\\s*[-:]\\s*(.+?)(?=\\s*(?:Rarity\\s*[-:]|Stability\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
-        const rarity = extractField(/Rarity\\s*[-:]\\s*(.+?)(?=\\s*(?:Demand\\s*[-:]|Stability\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
-        const contains = extractField(/Contains\\s*[-:]\\s*(.+?)(?=\\s*(?:Value\\s*[-:]|Class\\s*[-:]|\\||$))/i);
-        const changeVal = extractField(/Change in Value\\s*[-:]\\s*(.+?)(?=\\s*(?:Inv\\. Controls|\\||$))/i);
-        
-        if (!val && !rarity) continue;
-        
-        seen.add(name);
-        results.push({
-            name: name,
-            value: val,
-            range: rangeVal,
-            demand: demand,
-            rarity: rarity,
-            stability: stability,
-            contains: contains,
-            change: changeVal,
-            imgUrl: imgSrc
-        });
     }
     return results;
 })();
 """
 
-# JS-скрипт для скачивания картинки прямо из браузера с таймаутом
 JS_DOWNLOAD_IMAGE = """
 const url = arguments[0];
 const callback = arguments[arguments.length - 1];
@@ -169,7 +167,7 @@ def scroll_page_step_by_step(sb):
     total_height = sb.execute_script("return document.body.scrollHeight || 3000;")
     for pos in range(0, total_height + 600, 600):
         sb.execute_script(f"window.scrollTo(0, {pos});")
-        time.sleep(0.25)
+        time.sleep(0.2)
     time.sleep(1.5)
 
 def scrape_supreme():
@@ -195,7 +193,6 @@ def scrape_supreme():
                     print("   Пробуем пройти капчу Cloudflare...", flush=True)
                     pass_cloudflare(sb)
 
-                # Пошаговый скролл, чтобы все ленивые картинки успели загрузиться
                 scroll_page_step_by_step(sb)
 
                 html = sb.get_page_source()
@@ -211,7 +208,7 @@ def scrape_supreme():
                     img_url = item["imgUrl"]
                     img_rel_path = ""
 
-                    if img_url and img_url.startswith("http") and not img_url.startswith("data:"):
+                    if img_url and img_url.startswith("http"):
                         ext = ".png"
                         if ".webp" in img_url.lower():
                             ext = ".webp"
@@ -221,7 +218,6 @@ def scrape_supreme():
                         fname = safe_filename(name) + ext
                         img_rel_path = f"images/{category}/{fname}"
 
-                        # Скачиваем с 2 попытками, если файла ещё нет
                         if not os.path.exists(img_rel_path):
                             for attempt in range(2):
                                 data_url = sb.driver.execute_async_script(JS_DOWNLOAD_IMAGE, img_url)
@@ -233,7 +229,7 @@ def scrape_supreme():
                                             img_f.write(raw_bytes)
                                         downloaded_imgs += 1
                                         break
-                                time.sleep(0.5)
+                                time.sleep(0.4)
 
                     row = [
                         category,
