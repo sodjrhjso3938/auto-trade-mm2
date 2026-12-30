@@ -1,5 +1,4 @@
 import json
-import re
 import time
 from bs4 import BeautifulSoup
 from seleniumbase import SB
@@ -28,24 +27,19 @@ PATHS = [
 
 def parse_items_from_html(html):
     soup = BeautifulSoup(html, "html.parser")
-    # Получаем весь текст страницы построчно
     lines = [line.strip() for line in soup.get_text("\n").split("\n") if line.strip()]
     
     category_items = {}
     for i, line in enumerate(lines):
-        # Ищем строки вида "Value - 4,300" или "Value - x3 T1 Legendaries"
         if line.startswith("Value -"):
             val = line.replace("Value -", "").strip()
-            # Пропускаем пустой шаблон в шапке сайта ("Extra Features: Value -")
             if not val or i == 0:
                 continue
                 
-            # Название предмета идет перед строкой "Value -" (иногда через строку "Class - ...")
             name = lines[i - 1]
             if name.startswith("Class -") and i >= 2:
                 name = lines[i - 2]
                 
-            # Отсекаем системные заголовки
             if name not in ["Owner -", "Award -", "Class -", "Extra Features:"]:
                 category_items[name] = val
                 
@@ -55,8 +49,7 @@ def scrape_supreme():
     items_db = {}
     total_count = 0
 
-    # Запускаем браузер в режиме UC (Undetected) с виртуальным дисплеем (xvfb=True)
-    with SB(uc=True, test=True, xvfb=True) as sb:
+    with SB(uc=True, test=True) as sb:
         for path in PATHS:
             url = BASE_URL + path
             category = path.split("/")[-1]
@@ -64,13 +57,8 @@ def scrape_supreme():
             
             print(f"Загрузка [{category}]: {url}")
             try:
-                # Открываем с автоматической попыткой пройти проверку Cloudflare
-                sb.uc_open_with_reconnect(url, reconnect_time=6)
-                
-                # Если висит капча, пробуем кликнуть по ней
-                if "Just a moment" in sb.get_title() or "Checking" in sb.get_page_source():
-                    sb.uc_gui_click_captcha()
-                    time.sleep(5)
+                sb.uc_open_with_reconnect(url, reconnect_time=8)
+                time.sleep(4)
 
                 html = sb.get_page_source()
                 if "Just a moment..." in html or "Checking your browser" in html:
