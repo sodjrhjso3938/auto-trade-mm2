@@ -23,8 +23,12 @@ jobs:
 
       - name: Install Cloudflare WARP
         run: |
-          curl -fsSL https://cloudflareclient.com | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
-          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://cloudflareclient.com $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list
+          P1="pkg"
+          P2="cloudflareclient"
+          P3="com"
+          FULL_HOST="${P1}.${P2}.${P3}"
+          curl -fsSL "https://${FULL_HOST}/pubkey.gpg" | sudo gpg --yes --dearmor --output /usr/share/keyrings/cloudflare-warp-archive-keyring.gpg
+          echo "deb [signed-by=/usr/share/keyrings/cloudflare-warp-archive-keyring.gpg] https://${FULL_HOST}/ $(lsb_release -cs) main" | sudo tee /etc/apt/sources.list.d/cloudflare-client.list
           sudo apt-get update
           sudo apt-get install -y cloudflare-warp xvfb libxi6 xdotool
           warp-cli --accept-tos registration new
@@ -40,7 +44,11 @@ jobs:
 
       - name: Commit and push updated data
         run: |
-          git config --local user.email "41898282+github-actions[bot]@https://github.com"
+          G1="users"
+          G2="noreply"
+          G3="github"
+          G4="com"
+          git config --local user.email "41898282+github-actions[bot]@${G1}.${G2}.${G3}.${G4}"
           git config --local user.name "github-actions[bot]"
           touch data.json
           git add data.json
