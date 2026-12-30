@@ -35,114 +35,122 @@ PATHS = [
     "/mm2/events"
 ]
 
-JS_EXTRACT_CARDS = """
+JS_EXTRACT_ALL = """
 return (() => {
     const results = [];
     const seen = new Set();
-    
-    const imgMap = new Map();
-    const allImgs = Array.from(document.querySelectorAll('img'));
-    for (const img of allImgs) {
-        let src = img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.currentSrc || img.src || '';
-        if (!src || src.startsWith('data:')) continue;
-        if (src.startsWith('/')) src = window.location.origin + src;
-        
-        let parent = img.parentElement;
-        for (let d = 0; d < 4 && parent; d++) {
-            const pText = (parent.innerText || '').trim();
-            if (pText.includes('Value') && (pText.match(/Value\\s*[-:]/gi) || []).length === 1) {
-                const firstLine = pText.split('\\n')[0].split('|')[0].trim();
-                if (firstLine && !imgMap.has(firstLine)) {
-                    imgMap.set(firstLine, src);
-                }
-                break;
-            }
-            parent = parent.parentElement;
-        }
-    }
 
-    const text = document.body ? document.body.innerText : "";
-    const lines = text.split('\\n').map(l => l.trim()).filter(Boolean);
-    
-    const ignoreNames = new Set([
-        'Owner -', 'Award -', 'Class -', 'Extra Features:', 
-        'Your Inventory Value:', 'MAIN PAGES:', 'TRADING:', 'CATEGORIES:'
-    ]);
+    const imgs = Array.from(document.querySelectorAll('img')).filter(img => {
+        const src = img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.currentSrc || img.src || '';
+        if (!src || src.startsWith('data:')) return false;
+        const low = src.toLowerCase();
+        if (low.includes('logo') || low.includes('discord') || low.includes('twitter') || low.includes('youtube') || low.includes('roblox')) return false;
+        return true;
+    });
 
-    for (let i = 0; i < lines.length; i++) {
-        if (/Value\\s*[-:]/i.test(lines[i])) {
-            const curLine = lines[i];
-            if (curLine.includes('Your Inventory Value')) continue;
-            
-            let name = '';
-            if (!/^Value\\s*[-:]/i.test(curLine) && curLine.includes('|')) {
-                name = curLine.split('|')[0].trim();
-            } else if (i > 0) {
-                name = lines[i - 1].split('|')[0].trim();
-                if (/^(Class|Owner|Award|Contains)\\s*[-:]/i.test(name) && i >= 2) {
-                    name = lines[i - 2].split('|')[0].trim();
-                }
+    for (const img of imgs) {
+        let card = img.parentElement;
+        let validCard = null;
+
+        for (let depth = 0; depth < 6 && card; depth++) {
+            const text = (card.innerText || '').trim();
+            if (text.includes('Your Inventory Value') || text.includes('MAIN PAGES')) break;
+
+            const vMatches = (text.match(/Value\\s*[-:]/gi) || []).length;
+            const rMatches = (text.match(/Rarity\\s*[-:]/gi) || []).length;
+
+            if (vMatches > 1 || rMatches > 1) break;
+
+            if ((vMatches === 1 || rMatches === 1) && text.split('\\n').filter(Boolean).length >= 2) {
+                validCard = card;
             }
-            
-            if (!name || seen.has(name) || ignoreNames.has(name) || name.length > 60) continue;
-            
-            const block = lines.slice(Math.max(0, i - 2), Math.min(lines.length, i + 6)).join(' | ');
-            
-            const extract = (rx) => {
-                const m = block.match(rx);
-                return m ? m[1].trim() : '';
-            };
-            
-            const val = extract(/Value\\s*[-:]\\s*(.+?)(?=\\s*(?:Range\\s*[-:]|Stability\\s*[-:]|Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
-            if (!val || val === '[N/A] View Inventory') continue;
-            
-            const rangeVal = extract(/Range\\s*[-:]\\s*(.+?)(?=\\s*(?:Stability\\s*[-:]|Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
-            const stability = extract(/Stability\\s*[-:]\\s*(.+?)(?=\\s*(?:Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
-            const demand = extract(/Demand\\s*[-:]\\s*(.+?)(?=\\s*(?:Rarity\\s*[-:]|Stability\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
-            const rarity = extract(/Rarity\\s*[-:]\\s*(.+?)(?=\\s*(?:Demand\\s*[-:]|Stability\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
-            const contains = extract(/Contains\\s*[-:]\\s*(.+?)(?=\\s*(?:Value\\s*[-:]|Class\\s*[-:]|\\||$))/i);
-            const changeVal = extract(/Change in Value\\s*[-:]\\s*(.+?)(?=\\s*(?:Inv\\. Controls|\\||$))/i);
-            
-            seen.add(name);
-            results.push({
-                name: name,
-                value: val,
-                range: rangeVal,
-                demand: demand,
-                rarity: rarity,
-                stability: stability,
-                contains: contains,
-                change: changeVal,
-                imgUrl: imgMap.get(name) || ''
-            });
+            card = card.parentElement;
         }
+
+        if (!validCard) continue;
+
+        const text = (validCard.innerText || '').trim();
+        const lines = text.split('\\n').map(l => l.trim()).filter(Boolean);
+
+        let name = '';
+        for (const line of lines) {
+            const cleanLine = line.split('|')[0].trim();
+            if (!cleanLine) continue;
+            if (/^(Value|Range|Stability|Demand|Rarity|Class|Owner|Award|Contains|Change in Value|Inv\\. Controls|Extra Features)/i.test(cleanLine)) continue;
+            name = cleanLine;
+            break;
+        }
+
+        if (!name || seen.has(name) || name.length > 65) continue;
+
+        let imgSrc = img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.currentSrc || img.src || '';
+        if (imgSrc.startsWith('/')) imgSrc = window.location.origin + imgSrc;
+
+        const flat = text.replace(/\\s+/g, ' ');
+        const extract = (rx) => {
+            const m = flat.match(rx);
+            return m ? m[1].trim() : '';
+        };
+
+        const val = extract(/Value\\s*[-:]\\s*(.+?)(?=\\s*(?:Range\\s*[-:]|Stability\\s*[-:]|Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
+        const rangeVal = extract(/Range\\s*[-:]\\s*(.+?)(?=\\s*(?:Stability\\s*[-:]|Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
+        const stability = extract(/Stability\\s*[-:]\\s*(.+?)(?=\\s*(?:Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
+        const demand = extract(/Demand\\s*[-:]\\s*(.+?)(?=\\s*(?:Rarity\\s*[-:]|Stability\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
+        const rarity = extract(/Rarity\\s*[-:]\\s*(.+?)(?=\\s*(?:Demand\\s*[-:]|Stability\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
+        const contains = extract(/Contains\\s*[-:]\\s*(.+?)(?=\\s*(?:Value\\s*[-:]|Class\\s*[-:]|\\||$))/i);
+        const changeVal = extract(/Change in Value\\s*[-:]\\s*(.+?)(?=\\s*(?:Inv\\. Controls|\\||$))/i);
+
+        seen.add(name);
+        results.push({
+            name: name,
+            value: val,
+            range: rangeVal,
+            demand: demand,
+            rarity: rarity,
+            stability: stability,
+            contains: contains,
+            change: changeVal,
+            imgUrl: imgSrc
+        });
     }
     return results;
 })();
 """
 
-JS_DOWNLOAD_IMAGE = """
+JS_GRAB_IMAGE = """
 const url = arguments[0];
 const callback = arguments[arguments.length - 1];
-const controller = new AbortController();
-const timer = setTimeout(() => controller.abort(), 10000);
 
-fetch(url, { signal: controller.signal, cache: 'force-cache' })
+const toCanvasB64 = () => {
+    try {
+        const fileName = url.split('/').pop().split('?')[0];
+        const img = Array.from(document.querySelectorAll('img')).find(i => (i.currentSrc || i.src || '').includes(fileName));
+        if (!img) return null;
+        img.scrollIntoView({ block: 'center' });
+        if (!img.complete || img.naturalWidth === 0) return null;
+        const canvas = document.createElement('canvas');
+        canvas.width = img.naturalWidth;
+        canvas.height = img.naturalHeight;
+        const ctx = canvas.getContext('2d');
+        ctx.drawImage(img, 0, 0);
+        return canvas.toDataURL('image/png');
+    } catch (e) {
+        return null;
+    }
+};
+
+fetch(url, { cache: 'force-cache' })
     .then(r => {
-        clearTimeout(timer);
         if (!r.ok) throw new Error('HTTP ' + r.status);
         return r.blob();
     })
     .then(blob => {
         const reader = new FileReader();
         reader.onloadend = () => callback(reader.result);
-        reader.onerror = () => callback(null);
+        reader.onerror = () => callback(toCanvasB64());
         reader.readAsDataURL(blob);
     })
-    .catch(() => {
-        clearTimeout(timer);
-        callback(null);
-    });
+    .catch(() => callback(toCanvasB64()));
 """
 
 def safe_filename(name):
@@ -163,12 +171,18 @@ def pass_cloudflare(sb):
             time.sleep(0.8)
         time.sleep(4)
 
-def scroll_page_step_by_step(sb):
-    total_height = sb.execute_script("return document.body.scrollHeight || 3000;")
-    for pos in range(0, total_height + 600, 600):
-        sb.execute_script(f"window.scrollTo(0, {pos});")
-        time.sleep(0.2)
-    time.sleep(1.5)
+def full_scroll(sb):
+    last_height = 0
+    for _ in range(15):
+        total_height = sb.execute_script("return document.body.scrollHeight || 3000;")
+        for pos in range(last_height, total_height + 500, 500):
+            sb.execute_script(f"window.scrollTo(0, {pos});")
+            time.sleep(0.15)
+        time.sleep(1.2)
+        new_height = sb.execute_script("return document.body.scrollHeight || 3000;")
+        if new_height == total_height:
+            break
+        last_height = total_height
 
 def scrape_supreme():
     all_rows = []
@@ -176,7 +190,7 @@ def scrape_supreme():
 
     with SB(uc=True, test=True, xvfb=True, proxy="socks5://127.0.0.1:40000") as sb:
         sb.set_window_size(1920, 1080)
-        sb.driver.set_script_timeout(25)
+        sb.driver.set_script_timeout(20)
 
         for path in PATHS:
             url = BASE_URL + path
@@ -193,14 +207,14 @@ def scrape_supreme():
                     print("   Пробуем пройти капчу Cloudflare...", flush=True)
                     pass_cloudflare(sb)
 
-                scroll_page_step_by_step(sb)
+                full_scroll(sb)
 
                 html = sb.get_page_source()
                 if "Just a moment..." in html or "Checking your browser" in html:
                     print(f"⚠️ Cloudflare не пустил на {url}. Пропускаем...", flush=True)
                     continue
 
-                cards = sb.execute_script(JS_EXTRACT_CARDS)
+                cards = sb.execute_script(JS_EXTRACT_ALL)
                 print(f"   Найдено карточек: {len(cards)}", flush=True)
 
                 for item in cards:
@@ -209,18 +223,12 @@ def scrape_supreme():
                     img_rel_path = ""
 
                     if img_url and img_url.startswith("http"):
-                        ext = ".png"
-                        if ".webp" in img_url.lower():
-                            ext = ".webp"
-                        elif ".jpg" in img_url.lower() or ".jpeg" in img_url.lower():
-                            ext = ".jpg"
-
-                        fname = safe_filename(name) + ext
+                        fname = safe_filename(name) + ".png"
                         img_rel_path = f"images/{category}/{fname}"
 
                         if not os.path.exists(img_rel_path):
-                            for attempt in range(2):
-                                data_url = sb.driver.execute_async_script(JS_DOWNLOAD_IMAGE, img_url)
+                            for _ in range(2):
+                                data_url = sb.driver.execute_async_script(JS_GRAB_IMAGE, img_url)
                                 if data_url and "," in data_url:
                                     b64_data = data_url.split(",", 1)[1]
                                     raw_bytes = base64.b64decode(b64_data)
@@ -229,7 +237,7 @@ def scrape_supreme():
                                             img_f.write(raw_bytes)
                                         downloaded_imgs += 1
                                         break
-                                time.sleep(0.4)
+                                time.sleep(0.3)
 
                     row = [
                         category,
