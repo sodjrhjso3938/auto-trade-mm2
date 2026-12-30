@@ -11,7 +11,7 @@ permissions:
 jobs:
   update-values:
     runs-on: ubuntu-latest
-    timeout-minutes: 8
+    timeout-minutes: 10
 
     steps:
       - name: Checkout repository
@@ -36,7 +36,7 @@ jobs:
           warp-cli --accept-tos mode proxy
           warp-cli --accept-tos proxy port 40000
           warp-cli --accept-tos connect
-          sleep 3
+          sleep 4
 
       - name: Install Python dependencies
         run: pip install -r requirements.txt
