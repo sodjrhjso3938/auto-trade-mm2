@@ -1,86 +1,96 @@
 import json
+import re
 import time
 from bs4 import BeautifulSoup
-from playwright.sync_api import sync_playwright
+from seleniumbase import SB
 
-# Базовый адрес собираем по частям
 PROTOCOL = "https://"
 DOMAIN = "supremevalues.com"
 BASE_URL = PROTOCOL + DOMAIN
 
-# Список разделов сайта (можно добавить или убрать нужные)
 PATHS = [
-    "/mm2/godlies",
+    "/mm2/sets",
+    "/mm2/uniques",
+    "/mm2/evos",
     "/mm2/ancients",
     "/mm2/vintages",
     "/mm2/chromas",
-    "/mm2/pets",
+    "/mm2/godlies",
     "/mm2/legendaries",
     "/mm2/rares",
     "/mm2/uncommons",
     "/mm2/commons",
-    "/mm2/misc"
+    "/mm2/pets",
+    "/mm2/misc",
+    "/mm2/untradables",
+    "/mm2/events"
 ]
 
-# Итоговый список полных ссылок
-URLS = [BASE_URL + path for path in PATHS]
-
+def parse_items_from_html(html):
+    soup = BeautifulSoup(html, "html.parser")
+    # Получаем весь текст страницы построчно
+    lines = [line.strip() for line in soup.get_text("\n").split("\n") if line.strip()]
+    
+    category_items = {}
+    for i, line in enumerate(lines):
+        # Ищем строки вида "Value - 4,300" или "Value - x3 T1 Legendaries"
+        if line.startswith("Value -"):
+            val = line.replace("Value -", "").strip()
+            # Пропускаем пустой шаблон в шапке сайта ("Extra Features: Value -")
+            if not val or i == 0:
+                continue
+                
+            # Название предмета идет перед строкой "Value -" (иногда через строку "Class - ...")
+            name = lines[i - 1]
+            if name.startswith("Class -") and i >= 2:
+                name = lines[i - 2]
+                
+            # Отсекаем системные заголовки
+            if name not in ["Owner -", "Award -", "Class -", "Extra Features:"]:
+                category_items[name] = val
+                
+    return category_items
 
 def scrape_supreme():
     items_db = {}
-    
-    with sync_playwright() as p:
-        browser = p.chromium.launch(
-            headless=True,
-            args=[
-                "--disable-blink-features=AutomationControlled",
-                "--no-sandbox",
-                "--disable-dev-shm-usage"
-            ]
-        )
-        
-        context = browser.new_context(
-            user_agent="Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-            viewport={"width": 1920, "height": 1080}
-        )
-        
-        context.add_init_script("Object.defineProperty(navigator, 'webdriver', {get: () => undefined})")
-        page = context.new_page()
+    total_count = 0
 
-        for url in URLS:
-            print(f"Загрузка: {url}")
+    # Запускаем браузер в режиме UC (Undetected) с виртуальным дисплеем (xvfb=True)
+    with SB(uc=True, test=True, xvfb=True) as sb:
+        for path in PATHS:
+            url = BASE_URL + path
+            category = path.split("/")[-1]
+            items_db[category] = {}
+            
+            print(f"Загрузка [{category}]: {url}")
             try:
-                page.goto(url, wait_until="domcontentloaded", timeout=60000)
-                page.wait_for_timeout(7000) 
+                # Открываем с автоматической попыткой пройти проверку Cloudflare
+                sb.uc_open_with_reconnect(url, reconnect_time=6)
                 
-                html = page.content()
+                # Если висит капча, пробуем кликнуть по ней
+                if "Just a moment" in sb.get_title() or "Checking" in sb.get_page_source():
+                    sb.uc_gui_click_captcha()
+                    time.sleep(5)
+
+                html = sb.get_page_source()
                 if "Just a moment..." in html or "Checking your browser" in html:
-                    print(f"⚠️ Cloudflare заблокировал доступ к {url}. Пропускаем...")
+                    print(f"⚠️ Cloudflare не пустил на {url}. Пропускаем...")
                     continue
 
-                soup = BeautifulSoup(html, "html.parser")
+                parsed = parse_items_from_html(html)
+                items_db[category] = parsed
+                total_count += len(parsed)
+                print(f"   Найдено предметов: {len(parsed)}")
                 
-                cards = soup.select(".item-card, .card, .item")
-                for card in cards:
-                    name_el = card.select_one(".item-name, h3, .title")
-                    val_el = card.select_one(".item-value, .value, b")
-                    
-                    if name_el and val_el:
-                        name = name_el.get_text(strip=True)
-                        raw_val = val_el.get_text(strip=True).replace("Value:", "").strip()
-                        items_db[name] = raw_val
-                        
                 time.sleep(2)
                 
             except Exception as e:
                 print(f"Ошибка при обработке {url}: {e}")
 
-        browser.close()
-
-    if items_db:
+    if total_count > 0:
         with open("data.json", "w", encoding="utf-8") as f:
             json.dump(items_db, f, ensure_ascii=False, indent=2)
-        print(f"✅ Успешно сохранено {len(items_db)} предметов в data.json")
+        print(f"✅ Успешно сохранено {total_count} предметов в data.json")
     else:
         print("❌ Данные не собраны, файл data.json оставлен без изменений.")
 
