@@ -35,36 +35,61 @@ PATHS = [
     "/mm2/events"
 ]
 
-# JS-скрипт: находит каждую карточку предмета, разбирает все поля и берет ссылку на <img>
+# JS-скрипт: находит каждую отдельную карточку через её ценник, игнорируя верхнюю панель инвентаря
 JS_EXTRACT_CARDS = """
 return (() => {
     const results = [];
     const seen = new Set();
     
-    // Ищем блоки-карточки, содержащие Value и картинку
-    const candidates = Array.from(document.querySelectorAll('div, li, article, tr'));
-    
-    for (const el of candidates) {
-        const text = (el.innerText || '').trim();
-        if (!text.includes('Value -') && !text.includes('Value:')) continue;
-        // Отсекаем слишком крупные родительские контейнеры (где больше 1 карточки)
-        const valueMatches = text.match(/Value\\s*[-:]/g);
-        if (!valueMatches || valueMatches.length !== 1) continue;
+    // Ищем все элементы, где напрямую написан ценник "Value -" или "Value:"
+    const allEls = Array.from(document.querySelectorAll('*'));
+    const valueNodes = allEls.filter(el => {
+        if (el.children.length > 3) return false;
+        const t = (el.innerText || '').trim();
+        return /^Value\\s*[-:]/i.test(t);
+    });
+
+    for (const vNode of valueNodes) {
+        // Поднимаемся вверх по дереву, чтобы найти общую карточку предмета (с картинкой и названием)
+        let card = vNode.parentElement;
+        let foundCard = null;
         
-        const img = el.querySelector('img');
-        const imgSrc = img ? (img.currentSrc || img.src || '') : '';
+        for (let depth = 0; depth < 6 && card; depth++) {
+            const text = (card.innerText || '').trim();
+            // Если поднялись слишком высоко и захватили шапку инвентаря или соседнюю карточку — стоп
+            if (text.includes('Your Inventory Value') || text.includes('MAIN PAGES')) break;
+            
+            const vCount = (text.match(/Value\\s*[-:]/gi) || []).length;
+            if (vCount > 1) break;
+            
+            const img = card.querySelector('img');
+            const lines = text.split('\\n').map(l => l.trim()).filter(Boolean);
+            
+            if (img && lines.length >= 2) {
+                foundCard = card;
+            }
+            card = card.parentElement;
+        }
         
+        if (!foundCard) continue;
+        
+        const text = (foundCard.innerText || '').trim();
         const lines = text.split('\\n').map(l => l.trim()).filter(Boolean);
-        if (lines.length < 2) continue;
         
-        // Первая строка — название предмета (очищаем от "| Contains - ...")
-        let rawFirst = lines[0];
-        let name = rawFirst.split('|')[0].trim();
-        if (!name || seen.has(name) || ['Owner -', 'Award -', 'Class -', 'Extra Features:'].includes(name)) continue;
+        let name = lines[0].split('|')[0].trim();
+        if (!name || seen.has(name)) continue;
+        if (['Owner -', 'Award -', 'Class -', 'Extra Features:', 'Your Inventory Value:'].includes(name)) continue;
         
-        // Собираем весь текст карточки в одну строку для точного разбора полей
+        const img = foundCard.querySelector('img');
+        let imgSrc = '';
+        if (img) {
+            imgSrc = img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.currentSrc || img.src || '';
+            if (imgSrc.startsWith('/')) {
+                imgSrc = window.location.origin + imgSrc;
+            }
+        }
+        
         const flat = text.replace(/\\s+/g, ' ');
-        
         const extractField = (regex) => {
             const m = flat.match(regex);
             return m ? m[1].trim() : '';
@@ -97,18 +122,29 @@ return (() => {
 })();
 """
 
-# JS-скрипт для скачивания картинки прямо из сессии браузера (в обход Cloudflare)
+# JS-скрипт для скачивания картинки прямо из браузера с таймаутом
 JS_DOWNLOAD_IMAGE = """
 const url = arguments[0];
 const callback = arguments[arguments.length - 1];
-fetch(url)
-    .then(r => r.blob())
+const controller = new AbortController();
+const timer = setTimeout(() => controller.abort(), 10000);
+
+fetch(url, { signal: controller.signal, cache: 'force-cache' })
+    .then(r => {
+        clearTimeout(timer);
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        return r.blob();
+    })
     .then(blob => {
         const reader = new FileReader();
         reader.onloadend = () => callback(reader.result);
+        reader.onerror = () => callback(null);
         reader.readAsDataURL(blob);
     })
-    .catch(() => callback(null));
+    .catch(() => {
+        clearTimeout(timer);
+        callback(null);
+    });
 """
 
 def safe_filename(name):
@@ -129,13 +165,20 @@ def pass_cloudflare(sb):
             time.sleep(0.8)
         time.sleep(4)
 
+def scroll_page_step_by_step(sb):
+    total_height = sb.execute_script("return document.body.scrollHeight || 3000;")
+    for pos in range(0, total_height + 600, 600):
+        sb.execute_script(f"window.scrollTo(0, {pos});")
+        time.sleep(0.25)
+    time.sleep(1.5)
+
 def scrape_supreme():
     all_rows = []
     downloaded_imgs = 0
 
     with SB(uc=True, test=True, xvfb=True, proxy="socks5://127.0.0.1:40000") as sb:
         sb.set_window_size(1920, 1080)
-        sb.driver.set_script_timeout(20)
+        sb.driver.set_script_timeout(25)
 
         for path in PATHS:
             url = BASE_URL + path
@@ -152,11 +195,8 @@ def scrape_supreme():
                     print("   Пробуем пройти капчу Cloudflare...", flush=True)
                     pass_cloudflare(sb)
 
-                # Плавный скролл страницы вниз, чтобы прогрузились lazy-load картинки
-                sb.execute_script("window.scrollTo(0, document.body.scrollHeight / 2);")
-                time.sleep(1)
-                sb.execute_script("window.scrollTo(0, document.body.scrollHeight);")
-                time.sleep(2)
+                # Пошаговый скролл, чтобы все ленивые картинки успели загрузиться
+                scroll_page_step_by_step(sb)
 
                 html = sb.get_page_source()
                 if "Just a moment..." in html or "Checking your browser" in html:
@@ -171,7 +211,7 @@ def scrape_supreme():
                     img_url = item["imgUrl"]
                     img_rel_path = ""
 
-                    if img_url and img_url.startswith("http"):
+                    if img_url and img_url.startswith("http") and not img_url.startswith("data:"):
                         ext = ".png"
                         if ".webp" in img_url.lower():
                             ext = ".webp"
@@ -181,16 +221,20 @@ def scrape_supreme():
                         fname = safe_filename(name) + ext
                         img_rel_path = f"images/{category}/{fname}"
 
-                        # Скачиваем картинку только если её еще нет в репозитории
+                        # Скачиваем с 2 попытками, если файла ещё нет
                         if not os.path.exists(img_rel_path):
-                            data_url = sb.driver.execute_async_script(JS_DOWNLOAD_IMAGE, img_url)
-                            if data_url and "," in data_url:
-                                b64_data = data_url.split(",", 1)[1]
-                                with open(img_rel_path, "wb") as img_f:
-                                    img_f.write(base64.b64decode(b64_data))
-                                downloaded_imgs += 1
+                            for attempt in range(2):
+                                data_url = sb.driver.execute_async_script(JS_DOWNLOAD_IMAGE, img_url)
+                                if data_url and "," in data_url:
+                                    b64_data = data_url.split(",", 1)[1]
+                                    raw_bytes = base64.b64decode(b64_data)
+                                    if len(raw_bytes) > 100:
+                                        with open(img_rel_path, "wb") as img_f:
+                                            img_f.write(raw_bytes)
+                                        downloaded_imgs += 1
+                                        break
+                                time.sleep(0.5)
 
-                    # Формируем строку ровно в нужном формате списка полей
                     row = [
                         category,
                         name,
