@@ -11,6 +11,7 @@ permissions:
 jobs:
   update-values:
     runs-on: ubuntu-latest
+    timeout-minutes: 8
 
     steps:
       - name: Checkout repository
@@ -32,15 +33,16 @@ jobs:
           sudo apt-get update
           sudo apt-get install -y cloudflare-warp xvfb libxi6 xdotool
           warp-cli --accept-tos registration new
-          warp-cli --accept-tos mode warp
+          warp-cli --accept-tos mode proxy
+          warp-cli --accept-tos proxy port 40000
           warp-cli --accept-tos connect
-          sleep 5
+          sleep 3
 
       - name: Install Python dependencies
         run: pip install -r requirements.txt
 
       - name: Run scraper
-        run: python update_db.py
+        run: python -u update_db.py
 
       - name: Commit and push updated data
         run: |
