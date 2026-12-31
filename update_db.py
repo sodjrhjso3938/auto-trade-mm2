@@ -4,6 +4,7 @@ from unittest.mock import MagicMock
 sys.modules["pyautogui"] = MagicMock()
 sys.modules["mouseinfo"] = MagicMock()
 
+import base64
 import json
 import os
 import re
@@ -21,15 +22,24 @@ PATHS = [
     "/mm2/misc", "/mm2/untradables", "/mm2/events"
 ]
 
-# JS помечает найденные карточки и их главные картинки атрибутом data-grab-id
-JS_MARK_CARDS = """
+# JS находит карточки и напрямую привязывает img.itemimage по классу и alt
+JS_EXTRACT_CARDS = """
 return (() => {
     const rawBlocks = [];
     const seen = new Set();
     let uid = 1;
 
-    // Очищаем старые метки
     document.querySelectorAll('[data-grab-id]').forEach(e => e.removeAttribute('data-grab-id'));
+
+    // Собираем карту всех img.itemimage по их атрибуту alt
+    const itemImgs = Array.from(document.querySelectorAll('img.itemimage'));
+    const altMap = new Map();
+    for (const img of itemImgs) {
+        const altName = (img.getAttribute('alt') || '').trim();
+        if (altName && !altMap.has(altName.toLowerCase())) {
+            altMap.set(altName.toLowerCase(), img);
+        }
+    }
 
     const nodes = Array.from(document.querySelectorAll('*')).filter(el => {
         if (el.children.length > 4) return false;
@@ -87,28 +97,25 @@ return (() => {
 
         if (!val && !rarity) continue;
 
-        // Ищем картинку оружия внутри карточки (игнорируя мелкие иконки < 30px)
-        let targetImg = null;
-        const imgs = Array.from(bestCard.querySelectorAll('img'));
-        for (const img of imgs) {
-            const rect = img.getBoundingClientRect();
-            const low = (img.src || '').toLowerCase();
-            if (low.includes('logo') || low.includes('discord') || low.includes('twitter') || low.includes('roblox')) continue;
-            if (rect.width >= 30 || rect.height >= 30 || imgs.length === 1) {
-                targetImg = img;
-                break;
-            }
+        // 1. Ищем img.itemimage внутри самой карточки
+        let targetImg = bestCard.querySelector('img.itemimage');
+        // 2. Если картинка вынесена в соседний блок — ищем по точному совпадению alt === name
+        if (!targetImg && altMap.has(name.toLowerCase())) {
+            targetImg = altMap.get(name.toLowerCase());
         }
 
         let grabId = '';
+        let imgUrl = '';
         if (targetImg) {
             grabId = 'item_' + (uid++);
             targetImg.setAttribute('data-grab-id', grabId);
+            imgUrl = targetImg.currentSrc || targetImg.src || '';
         }
 
         seen.add(name);
         rawBlocks.push({
             grabId: grabId,
+            imgUrl: imgUrl,
             name: name,
             value: val,
             range: rangeVal,
@@ -119,8 +126,22 @@ return (() => {
             change: changeVal
         });
     }
-    return rawBlocks;
+    return { items: rawBlocks, totalImgTags: itemImgs.length };
 })();
+"""
+
+JS_FETCH_WEBP = """
+const url = arguments[0];
+const cb = arguments[arguments.length - 1];
+fetch(url, { credentials: 'include' })
+    .then(r => r.ok ? r.blob() : Promise.reject())
+    .then(b => {
+        const rd = new FileReader();
+        rd.onloadend = () => cb(rd.result);
+        rd.onerror = () => cb(null);
+        rd.readAsDataURL(b);
+    })
+    .catch(() => cb(null));
 """
 
 def safe_name(name):
@@ -156,6 +177,8 @@ def scrape():
 
     with SB(uc=True, test=True, xvfb=True, proxy="socks5://127.0.0.1:40000") as sb:
         sb.set_window_size(1920, 1080)
+        sb.driver.set_script_timeout(15)
+
         for path in PATHS:
             url = BASE_URL + path
             cat = path.split("/")[-1]
@@ -174,45 +197,64 @@ def scrape():
                     print(f"⚠️ Пропуск {cat}", flush=True)
                     continue
 
-                cards = sb.execute_script(JS_MARK_CARDS)
-                print(f"   Карточек: {len(cards)}", flush=True)
+                res = sb.execute_script(JS_EXTRACT_CARDS)
+                cards = res.get("items", [])
+                print(f"   Карточек: {len(cards)} | img.itemimage на стр: {res.get('totalImgTags')}", flush=True)
 
                 for it in cards:
                     img_rel_path = ""
                     grab_id = it.get("grabId", "")
+                    img_url = it.get("imgUrl", "")
 
-                    if grab_id:
-                        fname = f"{safe_name(it['name'])}.png"
+                    if grab_id and "N_A.webp" not in img_url:
+                        fname = f"{safe_name(it['name'])}.webp"
                         full_img_path = os.path.join(cat_dir, fname)
                         img_rel_path = f"database/images/{cat}/{fname}"
 
                         if not os.path.exists(full_img_path):
-                            try:
-                                img_el = sb.driver.find_element(By.CSS_SELECTOR, f"img[data-grab-id='{grab_id}']")
-                                sb.execute_script("arguments[0].scrollIntoView({block: 'center'});", img_el)
-                                time.sleep(0.15)
-                                png_bytes = img_el.screenshot_as_png
-                                if png_bytes and len(png_bytes) > 200:
-                                    with open(full_img_path, "wb") as out:
-                                        out.write(png_bytes)
-                                    imgs_cnt += 1
-                            except Exception:
+                            saved = False
+                            # 1. Пробуем скачать оригинальный .webp через сессию браузера
+                            if img_url.startswith("http"):
+                                b64 = sb.driver.execute_async_script(JS_FETCH_WEBP, img_url)
+                                if b64 and "," in b64:
+                                    raw = base64.b64decode(b64.split(",", 1)[1])
+                                    if len(raw) > 200:
+                                        with open(full_img_path, "wb") as out:
+                                            out.write(raw)
+                                        saved = True
+
+                            # 2. Запасной вариант — скриншот самой картинки
+                            if not saved:
+                                try:
+                                    img_el = sb.driver.find_element(By.CSS_SELECTOR, f"img[data-grab-id='{grab_id}']")
+                                    sb.execute_script("arguments[0].scrollIntoView({block: 'center'});", img_el)
+                                    time.sleep(0.1)
+                                    png_bytes = img_el.screenshot_as_png
+                                    if png_bytes and len(png_bytes) > 200:
+                                        fname = f"{safe_name(it['name'])}.png"
+                                        full_img_path = os.path.join(cat_dir, fname)
+                                        img_rel_path = f"database/images/{cat}/{fname}"
+                                        with open(full_img_path, "wb") as out:
+                                            out.write(png_bytes)
+                                        saved = True
+                                except Exception:
+                                    pass
+
+                            if saved:
+                                imgs_cnt += 1
+                            else:
                                 img_rel_path = ""
 
-                    rows.append([
-                        cat, it["name"], it["value"], it["range"],
-                        it["demand"], it["rarity"], it["stability"],
-                        it["contains"], it["change"], img_rel_path
-                    ])
-            except Exception as e:
-                print(f"Ошибка {cat}: {e}", flush=True)
-
-    if rows:
-        db_file = os.path.join("database", "data.json")
-        with open(db_file, "w", encoding="utf-8") as f:
-            json.dump(rows, f, ensure_ascii=False, indent=2)
-        print(f"✅ Готово: {len(rows)} шт. в {db_file}, новых фото: {imgs_cnt}", flush=True)
-
-if __name__ == "__main__":
-    scrape()
-
+                    rows.append([cat, it["name"], it["value"], it["range"],
+it["demand"], it["rarity"], it["stability"],
+it["contains"], it["change"], img_rel_path
+])
+except Exception as e:
+print(f"Ошибка {cat}: {e}", flush=True)
+if rows:
+db_file = os.path.join("database", "data.json")
+with open(db_file, "w", encoding="utf-8") as f:
+json.dump(rows, f, ensure_ascii=False, indent=2)
+print(f"✅ Готово: {len(rows)} шт. в {db_file}, новых фото: {imgs_cnt}", flush=True)
+if name == "main":
+scrape()
