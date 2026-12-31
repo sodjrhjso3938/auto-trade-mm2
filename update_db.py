@@ -25,10 +25,19 @@ return (() => {
         const linkEl = card.querySelector('.itemlink');
         const headEl = card.querySelector('.itemhead');
         const btnEl = card.querySelector('button[data-name]');
-        let name = (linkEl ? linkEl.innerText : (headEl ? headEl.innerText : (btnEl ? btnEl.getAttribute('data-name') : ''))).trim();
-        const year = card.getAttribute('data-year') || '';
-        const uniqueKey = year && !name.includes(year) ? `${name}_${year}` : name;
-        if (!name || seen.has(uniqueKey)) continue;
+        const cellEl = card.querySelector('.itemcell, .itemcell-exp');
+
+        // Берем полное уникальное имя (из data-name с тегом ивента/года или из заголовка)
+        const rawTitle = (linkEl ? linkEl.innerText : (headEl ? headEl.innerText : '')).trim();
+        const fullBtnName = btnEl ? (btnEl.getAttribute('data-name') || '').trim() : '';
+        const displayName = fullBtnName || rawTitle;
+        if (!displayName) continue;
+
+        // Уникальный ID карточки на сайте (например, Stickers_2025_Thanksgiving) — гарантирует 0 перезаписей
+        const cellId = cellEl ? (cellEl.getAttribute('id') || '').trim() : '';
+        const uniqueId = cellId || `${displayName}_${uid}`;
+        if (seen.has(uniqueId)) continue;
+
         const bodyEl = card.querySelector('.itembody');
         const flatBody = (bodyEl ? bodyEl.innerText : '').replace(/\\s+/g, ' ');
         const valEl = card.querySelector('.itemvalue');
@@ -38,6 +47,7 @@ return (() => {
         const originEl = card.querySelector('.itemorigin');
         const pctEl = card.querySelector('.sv-pctchange');
         const diffEl = card.querySelector('[class*="sv-diff-"]');
+
         const val = valEl ? valEl.innerText.trim() : (card.getAttribute('data-value') || '');
         const rangeVal = rangeEl ? rangeEl.innerText.trim() : '';
         const stability = stabEl ? stabEl.innerText.trim() : (card.getAttribute('data-stability') || '');
@@ -55,6 +65,7 @@ return (() => {
         } else if (pctEl) {
             changeVal = pctEl.innerText.trim();
         }
+
         let imgUrl = '';
         const dataImg = btnEl ? (btnEl.getAttribute('data-image') || '').trim() : '';
         if (dataImg) {
@@ -71,10 +82,11 @@ return (() => {
                 if (rawSrc && !rawSrc.includes('N_A.webp')) imgUrl = new URL(rawSrc, window.location.href).href;
             }
         }
-        seen.add(uniqueKey);
+
+        seen.add(uniqueId);
         items.push({
-            grabId, imgUrl, name: year && !name.includes(year) ? `${name} (${year})` : name,
-            fileBaseName: uniqueKey, value: val, range: rangeVal, demand, rarity, stability, contains, change: changeVal
+            grabId, imgUrl, name: displayName, fileBaseName: uniqueId,
+            value: val, range: rangeVal, demand, rarity, stability, contains, change: changeVal
         });
     }
     return items;
