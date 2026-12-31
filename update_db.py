@@ -25,14 +25,27 @@ return (() => {
     const cards = Array.from(document.querySelectorAll('.itemcolumn'));
     for (const card of cards) {
         const linkEl = card.querySelector('.itemlink');
+        const headEl = card.querySelector('.itemhead');
         const btnEl = card.querySelector('button[data-name]');
-        const name = (linkEl ? linkEl.innerText : (btnEl ? btnEl.getAttribute('data-name') : '')).trim();
+        
+        // Берем название из .itemlink, или .itemhead (для evos/untradables), или data-name
+        const name = (
+            linkEl ? linkEl.innerText :
+            (headEl ? headEl.innerText :
+            (btnEl ? btnEl.getAttribute('data-name') : ''))
+        ).trim();
+        
         if (!name || seen.has(name)) continue;
+
+        const bodyEl = card.querySelector('.itembody');
+        const bodyText = bodyEl ? bodyEl.innerText : '';
+        const flatBody = bodyText.replace(/\\s+/g, ' ');
 
         const valEl = card.querySelector('.itemvalue');
         const rangeEl = card.querySelector('.itemrange');
         const stabEl = card.querySelector('.itemstability');
         const containsEl = card.querySelector('.item-contains-row i');
+        const originEl = card.querySelector('.itemorigin');
         const pctEl = card.querySelector('.sv-pctchange');
         const diffEl = card.querySelector('[class*="sv-diff-"]');
 
@@ -40,8 +53,19 @@ return (() => {
         const rangeVal = rangeEl ? rangeEl.innerText.trim() : '';
         const stability = stabEl ? stabEl.innerText.trim() : (card.getAttribute('data-stability') || '');
         const demand = card.getAttribute('data-demand') || '';
-        const rarity = card.getAttribute('data-rarity') || '';
-        const contains = containsEl ? containsEl.innerText.trim() : '';
+        
+        // Редкость берем из атрибута data-rarity или из текста "Rarity - X" внутри .itembody
+        let rarity = card.getAttribute('data-rarity') || '';
+        if (!rarity) {
+            const rMatch = flatBody.match(/Rarity\\s*[-:]\\s*([^\\s|]+)/i);
+            if (rMatch) rarity = rMatch[1].trim();
+        }
+
+        // Состав или происхождение (для evos/events записываем Origin, если нет Contains)
+        let contains = containsEl ? containsEl.innerText.trim() : '';
+        if (!contains && originEl) {
+            contains = 'Origin: ' + originEl.innerText.trim();
+        }
 
         let changeVal = '';
         if (diffEl && pctEl && diffEl !== pctEl) {
