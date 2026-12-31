@@ -13,7 +13,7 @@ PATHS = [
     "/mm2/sets", "/mm2/uniques", "/mm2/evos", "/mm2/ancients",
     "/mm2/vintages", "/mm2/chromas", "/mm2/godlies", "/mm2/legendaries",
     "/mm2/rares", "/mm2/uncommons", "/mm2/commons", "/mm2/pets",
-    "/mm2/misc", "/mm2/untradables", "/mm2/events"
+    "/mm2/misc"
 ]
 
 JS_PARSE_EXACT = """
