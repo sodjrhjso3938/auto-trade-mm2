@@ -4,12 +4,12 @@ from unittest.mock import MagicMock
 sys.modules["pyautogui"] = MagicMock()
 sys.modules["mouseinfo"] = MagicMock()
 
-import base64
 import json
 import os
 import re
 import subprocess
 import time
+from selenium.webdriver.common.by import By
 from seleniumbase import SB
 
 BASE_URL = "https://" + "supremevalues" + ".com"
@@ -21,10 +21,15 @@ PATHS = [
     "/mm2/misc", "/mm2/untradables", "/mm2/events"
 ]
 
-JS_EXTRACT_ALL = """
+# JS помечает найденные карточки и их главные картинки атрибутом data-grab-id
+JS_MARK_CARDS = """
 return (() => {
     const rawBlocks = [];
     const seen = new Set();
+    let uid = 1;
+
+    // Очищаем старые метки
+    document.querySelectorAll('[data-grab-id]').forEach(e => e.removeAttribute('data-grab-id'));
 
     const nodes = Array.from(document.querySelectorAll('*')).filter(el => {
         if (el.children.length > 4) return false;
@@ -66,17 +71,6 @@ return (() => {
 
         if (!name || seen.has(name) || name.length > 65) continue;
 
-        let imgSrc = '';
-        const imgs = Array.from(bestCard.querySelectorAll('img'));
-        for (const img of imgs) {
-            const s = img.getAttribute('data-src') || img.getAttribute('data-lazy-src') || img.currentSrc || img.src || '';
-            if (!s || s.startsWith('data:')) continue;
-            const low = s.toLowerCase();
-            if (low.includes('logo') || low.includes('discord') || low.includes('twitter') || low.includes('roblox')) continue;
-            imgSrc = s.startsWith('/') ? (window.location.origin + s) : s;
-            break;
-        }
-
         const flat = text.replace(/\\s+/g, ' ');
         const pick = (rx) => {
             const m = flat.match(rx);
@@ -93,8 +87,28 @@ return (() => {
 
         if (!val && !rarity) continue;
 
+        // Ищем картинку оружия внутри карточки (игнорируя мелкие иконки < 30px)
+        let targetImg = null;
+        const imgs = Array.from(bestCard.querySelectorAll('img'));
+        for (const img of imgs) {
+            const rect = img.getBoundingClientRect();
+            const low = (img.src || '').toLowerCase();
+            if (low.includes('logo') || low.includes('discord') || low.includes('twitter') || low.includes('roblox')) continue;
+            if (rect.width >= 30 || rect.height >= 30 || imgs.length === 1) {
+                targetImg = img;
+                break;
+            }
+        }
+
+        let grabId = '';
+        if (targetImg) {
+            grabId = 'item_' + (uid++);
+            targetImg.setAttribute('data-grab-id', grabId);
+        }
+
         seen.add(name);
         rawBlocks.push({
+            grabId: grabId,
             name: name,
             value: val,
             range: rangeVal,
@@ -102,34 +116,11 @@ return (() => {
             rarity: rarity,
             stability: stability,
             contains: contains,
-            change: changeVal,
-            imgUrl: imgSrc
+            change: changeVal
         });
     }
     return rawBlocks;
 })();
-"""
-
-JS_GRAB_IMG = """
-const url = arguments[0];
-const cb = arguments[arguments.length - 1];
-const toCanvas = () => {
-    try {
-        const fn = url.split('/').pop().split('?')[0];
-        const img = Array.from(document.querySelectorAll('img')).find(i => (i.currentSrc || i.src || '').includes(fn));
-        if (!img) return null;
-        img.scrollIntoView({ block: 'center' });
-        if (!img.complete || img.naturalWidth === 0) return null;
-        const c = document.createElement('canvas');
-        c.width = img.naturalWidth; c.height = img.naturalHeight;
-        c.getContext('2d').drawImage(img, 0, 0);
-        return c.toDataURL('image/png');
-    } catch (e) { return null; }
-};
-fetch(url, { cache: 'force-cache' })
-    .then(r => r.ok ? r.blob() : Promise.reject())
-    .then(b => { const rd = new FileReader(); rd.onloadend = () => cb(rd.result); rd.onerror = () => cb(toCanvas()); rd.readAsDataURL(b); })
-    .catch(() => cb(toCanvas()));
 """
 
 def safe_name(name):
@@ -161,47 +152,67 @@ def scroll_all(sb):
 
 def scrape():
     rows, imgs_cnt = [], 0
+    os.makedirs("database", exist_ok=True)
+
     with SB(uc=True, test=True, xvfb=True, proxy="socks5://127.0.0.1:40000") as sb:
         sb.set_window_size(1920, 1080)
-        sb.driver.set_script_timeout(20)
         for path in PATHS:
             url = BASE_URL + path
             cat = path.split("/")[-1]
-            os.makedirs(os.path.join("images", cat), exist_ok=True)
+            cat_dir = os.path.join("database", "images", cat)
+            os.makedirs(cat_dir, exist_ok=True)
             print(f"Загрузка [{cat}]...", flush=True)
+
             try:
                 sb.uc_open_with_reconnect(url, reconnect_time=6)
                 time.sleep(3)
                 if "Just a moment" in sb.get_title() or "Checking" in sb.get_page_source():
                     pass_cf(sb)
                 scroll_all(sb)
+
                 if "Just a moment..." in sb.get_page_source():
                     print(f"⚠️ Пропуск {cat}", flush=True)
                     continue
-                cards = sb.execute_script(JS_EXTRACT_ALL)
+
+                cards = sb.execute_script(JS_MARK_CARDS)
                 print(f"   Карточек: {len(cards)}", flush=True)
+
                 for it in cards:
-                    img_path = ""
-                    if it["imgUrl"].startswith("http"):
-                        img_path = f"images/{cat}/{safe_name(it['name'])}.png"
-                        if not os.path.exists(img_path):
-                            for _ in range(2):
-                                b64 = sb.driver.execute_async_script(JS_GRAB_IMG, it["imgUrl"])
-                                if b64 and "," in b64:
-                                    raw = base64.b64decode(b64.split(",", 1)[1])
-                                    if len(raw) > 100:
-                                        with open(img_path, "wb") as out:
-                                            out.write(raw)
-                                        imgs_cnt += 1
-                                        break
-                                time.sleep(0.3)
-                    rows.append([cat, it["name"], it["value"], it["range"], it["demand"], it["rarity"], it["stability"], it["contains"], it["change"], img_path])
+                    img_rel_path = ""
+                    grab_id = it.get("grabId", "")
+
+                    if grab_id:
+                        fname = f"{safe_name(it['name'])}.png"
+                        full_img_path = os.path.join(cat_dir, fname)
+                        img_rel_path = f"database/images/{cat}/{fname}"
+
+                        if not os.path.exists(full_img_path):
+                            try:
+                                img_el = sb.driver.find_element(By.CSS_SELECTOR, f"img[data-grab-id='{grab_id}']")
+                                sb.execute_script("arguments[0].scrollIntoView({block: 'center'});", img_el)
+                                time.sleep(0.15)
+                                png_bytes = img_el.screenshot_as_png
+                                if png_bytes and len(png_bytes) > 200:
+                                    with open(full_img_path, "wb") as out:
+                                        out.write(png_bytes)
+                                    imgs_cnt += 1
+                            except Exception:
+                                img_rel_path = ""
+
+                    rows.append([
+                        cat, it["name"], it["value"], it["range"],
+                        it["demand"], it["rarity"], it["stability"],
+                        it["contains"], it["change"], img_rel_path
+                    ])
             except Exception as e:
                 print(f"Ошибка {cat}: {e}", flush=True)
+
     if rows:
-        with open("data.json", "w", encoding="utf-8") as f:
+        db_file = os.path.join("database", "data.json")
+        with open(db_file, "w", encoding="utf-8") as f:
             json.dump(rows, f, ensure_ascii=False, indent=2)
-        print(f"✅ Готово: {len(rows)} шт., новых фото: {imgs_cnt}", flush=True)
+        print(f"✅ Готово: {len(rows)} шт. в {db_file}, новых фото: {imgs_cnt}", flush=True)
 
 if __name__ == "__main__":
     scrape()
+
