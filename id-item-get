@@ -1,6 +1,6 @@
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 
-local FALLBACK_URL = "https://raw." .. "githubusercontent" .. ".com/sodjrhjso3938/Trade-nn2/refs/heads/main/Asset-txt/Id-value-mm2.txt"
+print("[id-item-get] 1/3 Запуск сбора ID из памяти игры...")
 
 local AssetsDB = {
     ByKey = {},
@@ -90,48 +90,24 @@ local function scanTable(tbl)
     end
 end
 
--- 1. Проходим по ВСЕМ таблицам в памяти игры без остановки (без break)
+-- Безопасный проход только по getgc без зависающих require()
 if type(getgc) == "function" then
-    for _, obj in ipairs(getgc(true)) do
+    local gcList = getgc(true)
+    print(string.format("[id-item-get] 2/3 Сканирую таблицы памяти (%d объектов)...", #gcList))
+    for i = 1, #gcList do
+        local obj = gcList[i]
         if type(obj) == "table" then
-            if rawget(obj, "Darkbringer") or rawget(obj, "Luger") or rawget(obj, "Candy") or rawget(obj, "FireBat") or rawget(obj, "Ghosty") or rawget(obj, "Steambird") or rawget(obj, "DefaultKnife") then
+            if rawget(obj, "Darkbringer") or rawget(obj, "Luger") or rawget(obj, "Candy") or rawget(obj, "DefaultKnife") or rawget(obj, "FireBat") or rawget(obj, "Ghosty") then
                 scanTable(obj)
             end
         end
-    end
-end
-
--- 2. Дополнительно сканируем ВСЕ ModuleScript в ReplicatedStorage
-for _, mod in ipairs(ReplicatedStorage:GetDescendants()) do
-    if mod:IsA("ModuleScript") then
-        local ok, res = pcall(require, mod)
-        if ok and type(res) == "table" then
-            scanTable(res)
-            if type(res.Items) == "table" then scanTable(res.Items) end
-            if type(res.Pets) == "table" then scanTable(res.Pets) end
-            if type(res.Weapons) == "table" then scanTable(res.Weapons) end
+        if i % 15000 == 0 then
+            task.wait()
         end
     end
 end
 
--- 3. Догружаем недостающие из твоего файла на GitHub (чтобы ни один ID не пропал)
-local ok, raw = pcall(function() return game:HttpGet(FALLBACK_URL) end)
-if ok and raw then
-    for line in string.gmatch(raw, "[^\r\n]+") do
-        if string.find(line, "Name:") then
-            local name = (string.match(line, "Name:%s*([^|]+)") or ""):match("^%s*(.-)%s*$")
-            local key = (string.match(line, "Key:%s*([^|]+)") or ""):match("^%s*(.-)%s*$")
-            local wType = (string.match(line, "Type:%s*([^|]+)") or "-"):match("^%s*(.-)%s*$")
-            local rarity = (string.match(line, "Rarity:%s*([^|]+)") or "-"):match("^%s*(.-)%s*$")
-            local asset = string.match(line, "(rbx[a-z]+://[^%s|]+)") or ""
-            local year = (string.match(line, "Год:%s*([^|]+)") or ""):match("^%s*(.-)%s*$")
-            local kind = string.find(asset, "rbxthumb://", 1, true) and "THUMB" or "2D"
-            if name ~= "" and key ~= "" and asset ~= "" then
-                registerItem(key, name, wType, rarity, year, asset, kind)
-            end
-        end
-    end
-end
+print(string.format("[id-item-get] 3/3 Готово! Собрано уникальных ID из игры: %d шт.", #AssetsDB.All))
 
 function AssetsDB:GetImage(keyOrName)
     if not keyOrName then return "" end
