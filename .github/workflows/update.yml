@@ -52,7 +52,8 @@ jobs:
           G4="com"
           git config --local user.email "41898282+github-actions[bot]@${G1}.${G2}.${G3}.${G4}"
           git config --local user.name "github-actions[bot]"
-          mkdir -p images
-          touch data.json
-          git add data.json images/
-          git diff --quiet && git diff --staged --quiet || (git commit -m "Update MM2 values and images" && git push)
+          mkdir -p database/images
+          touch database/data.json
+          git add database/
+          git diff --quiet && git diff --staged --quiet || (git commit -m "Update MM2 database and images" && git push)
+
