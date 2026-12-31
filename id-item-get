@@ -1,0 +1,135 @@
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local FALLBACK_URL = "https://raw." .. "githubusercontent" .. ".com/sodjrhjso3938/Trade-nn2/refs/heads/main/Asset-txt/Id-value-mm2.txt"
+
+local AssetsDB = {
+    ByKey = {},     -- поиск по внутреннему ключу игры: AssetsDB.ByKey["Darkbringer"]
+    ByName = {},    -- список всех вариантов по имени: AssetsDB.ByName["bats"]
+    All = {}        -- полный массив всех предметов
+}
+
+local function resolveImage(data)
+    if type(data) ~= "table" then return "", "NONE" end
+    local fields = { data.Image, data.Icon, data.Thumbnail, data.Texture, data.AssetID, data.AssetId, data.ImageId }
+    for _, v in ipairs(fields) do
+        if type(v) == "number" and v > 0 then
+            return "rbxassetid://" .. tostring(math.floor(v)), "2D"
+        elseif type(v) == "string" and v ~= "" then
+            if string.find(v, "Asset%.ashx") or string.find(v, "assetId=") then
+                local id = string.match(v, "assetId=(%d+)")
+                if id then
+                    return "rbxthumb://type=Asset&id=" .. id .. "&w=150&h=150", "THUMB"
+                end
+            end
+            local id2d = string.match(v, "rbxassetid://(%d+)") or string.match(v, "^(%d+)$")
+            if id2d then
+                return "rbxassetid://" .. id2d, "2D"
+            end
+        end
+    end
+    return "", "NONE"
+end
+
+local function registerItem(key, name, itemType, rarity, year, imageUrl, kind)
+    local entry = {
+        Key = key,
+        Name = name,
+        Type = itemType,
+        Rarity = rarity,
+        Year = year,
+        Image = imageUrl,
+        Kind = kind
+    }
+    AssetsDB.ByKey[key] = entry
+    AssetsDB.ByKey[string.lower(key)] = entry
+
+    local lowName = string.lower(name)
+    if not AssetsDB.ByName[lowName] then
+        AssetsDB.ByName[lowName] = {}
+    end
+    table.insert(AssetsDB.ByName[lowName], entry)
+    table.insert(AssetsDB.All, entry)
+end
+
+-- 1. Пытаемся достать актуальную базу напрямую из памяти клиента MM2
+local itemsTable = nil
+if type(getgc) == "function" then
+    for _, obj in ipairs(getgc(true)) do
+        if type(obj) == "table" and rawget(obj, "Darkbringer") and rawget(obj, "Luger") and rawget(obj, "Candy") then
+            itemsTable = obj
+            break
+        end
+    end
+end
+
+if not itemsTable then
+    for _, mod in ipairs(ReplicatedStorage:GetDescendants()) do
+        if mod:IsA("ModuleScript") and (string.find(mod.Name, "Item") or string.find(mod.Name, "Database") or string.find(mod.Name, "Data")) then
+            local ok, res = pcall(require, mod)
+            if ok and type(res) == "table" then
+                if rawget(res, "Darkbringer") and rawget(res, "Luger") then
+                    itemsTable = res
+                    break
+                elseif type(res.Items) == "table" and rawget(res.Items, "Darkbringer") then
+                    itemsTable = res.Items
+                    break
+                end
+            end
+        end
+    end
+end
+
+if itemsTable then
+    for key, info in pairs(itemsTable) do
+        if type(info) == "table" then
+            local imgUrl, kind = resolveImage(info)
+            if imgUrl ~= "" then
+                registerItem(
+                    tostring(key),
+                    tostring(info.ItemName or info.Name or key),
+                    tostring(info.ItemType or info.Type or "-"),
+                    tostring(info.Rarity or "-"),
+                    tostring(info.Year or info.Event or ""),
+                    imgUrl,
+                    kind
+                )
+            end
+        end
+    end
+end
+
+-- 2. Резервная загрузка из твоего файла на GitHub, если скрипт запущен вне матча MM2
+if #AssetsDB.All == 0 then
+    local ok, raw = pcall(function() return game:HttpGet(FALLBACK_URL) end)
+    if ok and raw then
+        for line in string.gmatch(raw, "[^\r\n]+") do
+            if string.find(line, "Name:") then
+                local name = (string.match(line, "Name:%s*([^|]+)") or ""):match("^%s*(.-)%s*$")
+                local key = (string.match(line, "Key:%s*([^|]+)") or ""):match("^%s*(.-)%s*$")
+                local wType = (string.match(line, "Type:%s*([^|]+)") or "-"):match("^%s*(.-)%s*$")
+                local rarity = (string.match(line, "Rarity:%s*([^|]+)") or "-"):match("^%s*(.-)%s*$")
+                local asset = string.match(line, "(rbx[a-z]+://[^%s|]+)") or ""
+                local year = (string.match(line, "Год:%s*([^|]+)") or ""):match("^%s*(.-)%s*$")
+                local kind = string.find(asset, "rbxthumb://", 1, true) and "THUMB" or "2D"
+                if name ~= "" and key ~= "" and asset ~= "" then
+                    registerItem(key, name, wType, rarity, year, asset, kind)
+                end
+            end
+        end
+    end
+end
+
+-- Удобный метод для быстрого получения картинки по ключу или названию
+function AssetsDB:GetImage(keyOrName)
+    if not keyOrName then return "" end
+    local byKey = self.ByKey[keyOrName] or self.ByKey[string.lower(tostring(keyOrName))]
+    if byKey then return byKey.Image end
+
+    local list = self.ByName[string.lower(tostring(keyOrName))]
+    if list and list[1] then
+        return list[1].Image
+    end
+    return ""
+end
+
+return AssetsDB
