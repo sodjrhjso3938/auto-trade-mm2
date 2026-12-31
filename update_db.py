@@ -15,63 +15,56 @@ PATHS = [
     "/mm2/misc", "/mm2/untradables", "/mm2/events"
 ]
 
-JS_EXTRACT_CARDS = """
+JS_PARSE_EXACT = """
 return (() => {
-    const rawBlocks = [], seen = new Set();
+    const items = [];
+    const seen = new Set();
     let uid = 1;
     document.querySelectorAll('[data-grab-id]').forEach(e => e.removeAttribute('data-grab-id'));
-    const itemImgs = Array.from(document.querySelectorAll('img.itemimage'));
-    const altMap = new Map();
-    for (const img of itemImgs) {
-        const altName = (img.getAttribute('alt') || '').trim();
-        if (altName && !altMap.has(altName.toLowerCase())) altMap.set(altName.toLowerCase(), img);
-    }
-    const nodes = Array.from(document.querySelectorAll('*')).filter(el => {
-        if (el.children.length > 4) return false;
-        const t = (el.innerText || '').trim();
-        return /Value\\s*[-:]/i.test(t) || /Rarity\\s*[-:]/i.test(t);
-    });
-    for (const node of nodes) {
-        let card = node, bestCard = null;
-        for (let d = 0; d < 6 && card; d++) {
-            const t = (card.innerText || '').trim();
-            if (t.includes('Your Inventory Value') || t.includes('MAIN PAGES')) break;
-            if ((t.match(/Value\\s*[-:]/gi) || []).length > 1 || (t.match(/Rarity\\s*[-:]/gi) || []).length > 1) break;
-            if (t.split('\\n').filter(Boolean).length >= 2) bestCard = card;
-            card = card.parentElement;
+
+    const cards = Array.from(document.querySelectorAll('.itemcolumn'));
+    for (const card of cards) {
+        const linkEl = card.querySelector('.itemlink');
+        const btnEl = card.querySelector('button[data-name]');
+        const name = (linkEl ? linkEl.innerText : (btnEl ? btnEl.getAttribute('data-name') : '')).trim();
+        if (!name || seen.has(name)) continue;
+
+        const valEl = card.querySelector('.itemvalue');
+        const rangeEl = card.querySelector('.itemrange');
+        const stabEl = card.querySelector('.itemstability');
+        const containsEl = card.querySelector('.item-contains-row i');
+        const pctEl = card.querySelector('.sv-pctchange');
+        const diffEl = card.querySelector('[class*="sv-diff-"]');
+
+        const val = valEl ? valEl.innerText.trim() : (card.getAttribute('data-value') || '');
+        const rangeVal = rangeEl ? rangeEl.innerText.trim() : '';
+        const stability = stabEl ? stabEl.innerText.trim() : (card.getAttribute('data-stability') || '');
+        const demand = card.getAttribute('data-demand') || '';
+        const rarity = card.getAttribute('data-rarity') || '';
+        const contains = containsEl ? containsEl.innerText.trim() : '';
+
+        let changeVal = '';
+        if (diffEl && pctEl && diffEl !== pctEl) {
+            changeVal = `(${diffEl.innerText.trim()}) ${pctEl.innerText.trim()}`;
+        } else if (pctEl) {
+            changeVal = pctEl.innerText.trim();
         }
-        if (!bestCard) continue;
-        const text = (bestCard.innerText || '').trim();
-        const lines = text.split('\\n').map(l => l.trim()).filter(Boolean);
-        let name = '';
-        for (const line of lines) {
-            const clean = line.split('|')[0].trim();
-            if (!clean || /^(Value|Range|Stability|Demand|Rarity|Class|Owner|Award|Contains|Change in Value|Inv\\. Controls|Extra Features|Your Inventory)/i.test(clean)) continue;
-            name = clean;
-            break;
-        }
-        if (!name || seen.has(name) || name.length > 65) continue;
-        const flat = text.replace(/\\s+/g, ' ');
-        const pick = (rx) => { const m = flat.match(rx); return m ? m[1].trim() : ''; };
-        const val = pick(/Value\\s*[-:]\\s*(.+?)(?=\\s*(?:Range\\s*[-:]|Stability\\s*[-:]|Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
-        const rangeVal = pick(/Range\\s*[-:]\\s*(.+?)(?=\\s*(?:Stability\\s*[-:]|Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
-        const stability = pick(/Stability\\s*[-:]\\s*(.+?)(?=\\s*(?:Demand\\s*[-:]|Rarity\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
-        const demand = pick(/Demand\\s*[-:]\\s*(.+?)(?=\\s*(?:Rarity\\s*[-:]|Stability\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
-        const rarity = pick(/Rarity\\s*[-:]\\s*(.+?)(?=\\s*(?:Demand\\s*[-:]|Stability\\s*[-:]|Change in Value|Inv\\. Controls|\\||$))/i);
-        const contains = pick(/Contains\\s*[-:]\\s*(.+?)(?=\\s*(?:Value\\s*[-:]|Class\\s*[-:]|\\||$))/i);
-        const changeVal = pick(/Change in Value\\s*[-:]\\s*(.+?)(?=\\s*(?:Inv\\. Controls|\\||$))/i);
-        if (!val && !rarity) continue;
-        let targetImg = bestCard.querySelector('img.itemimage') || altMap.get(name.toLowerCase()) || null;
+
+        const imgEl = card.querySelector('img.itemimage');
         let grabId = '', imgUrl = '';
-        if (targetImg) {
+        if (imgEl) {
             grabId = 'item_' + (uid++);
-            targetImg.setAttribute('data-grab-id', grabId);
-            imgUrl = targetImg.currentSrc || targetImg.src || '';
+            imgEl.setAttribute('data-grab-id', grabId);
+            imgUrl = imgEl.currentSrc || imgEl.src || '';
         }
+
         seen.add(name);
-        rawBlocks.push({ grabId, imgUrl, name, value: val, range: rangeVal, demand, rarity, stability, contains, change: changeVal });
+        items.push({
+            grabId, imgUrl, name, value: val, range: rangeVal,
+            demand, rarity, stability, contains, change: changeVal
+        });
     }
-    return { items: rawBlocks, totalImgTags: itemImgs.length };
+    return items;
 })();
 """
 
@@ -131,9 +124,8 @@ def scrape():
                 if "Just a moment..." in sb.get_page_source():
                     print(f"⚠️ Пропуск {cat}", flush=True)
                     continue
-                res = sb.execute_script(JS_EXTRACT_CARDS)
-                cards = res.get("items", [])
-                print(f"   Карточек: {len(cards)} | img.itemimage: {res.get('totalImgTags')}", flush=True)
+                cards = sb.execute_script(JS_PARSE_EXACT)
+                print(f"   Найдено карточек: {len(cards)}", flush=True)
                 for it in cards:
                     img_rel_path = ""
                     grab_id = it.get("grabId", "")
