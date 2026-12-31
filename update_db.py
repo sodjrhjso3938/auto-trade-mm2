@@ -17,30 +17,20 @@ PATHS = [
 
 JS_PARSE_EXACT = """
 return (() => {
-    const items = [];
-    const seen = new Set();
+    const items = [], seen = new Set();
     let uid = 1;
     document.querySelectorAll('[data-grab-id]').forEach(e => e.removeAttribute('data-grab-id'));
-
     const cards = Array.from(document.querySelectorAll('.itemcolumn'));
     for (const card of cards) {
         const linkEl = card.querySelector('.itemlink');
         const headEl = card.querySelector('.itemhead');
         const btnEl = card.querySelector('button[data-name]');
-        
-        // Берем название из .itemlink, или .itemhead (для evos/untradables), или data-name
-        const name = (
-            linkEl ? linkEl.innerText :
-            (headEl ? headEl.innerText :
-            (btnEl ? btnEl.getAttribute('data-name') : ''))
-        ).trim();
-        
-        if (!name || seen.has(name)) continue;
-
+        let name = (linkEl ? linkEl.innerText : (headEl ? headEl.innerText : (btnEl ? btnEl.getAttribute('data-name') : ''))).trim();
+        const year = card.getAttribute('data-year') || '';
+        const uniqueKey = year && !name.includes(year) ? `${name}_${year}` : name;
+        if (!name || seen.has(uniqueKey)) continue;
         const bodyEl = card.querySelector('.itembody');
-        const bodyText = bodyEl ? bodyEl.innerText : '';
-        const flatBody = bodyText.replace(/\\s+/g, ' ');
-
+        const flatBody = (bodyEl ? bodyEl.innerText : '').replace(/\\s+/g, ' ');
         const valEl = card.querySelector('.itemvalue');
         const rangeEl = card.querySelector('.itemrange');
         const stabEl = card.querySelector('.itemstability');
@@ -48,44 +38,43 @@ return (() => {
         const originEl = card.querySelector('.itemorigin');
         const pctEl = card.querySelector('.sv-pctchange');
         const diffEl = card.querySelector('[class*="sv-diff-"]');
-
         const val = valEl ? valEl.innerText.trim() : (card.getAttribute('data-value') || '');
         const rangeVal = rangeEl ? rangeEl.innerText.trim() : '';
         const stability = stabEl ? stabEl.innerText.trim() : (card.getAttribute('data-stability') || '');
         const demand = card.getAttribute('data-demand') || '';
-        
-        // Редкость берем из атрибута data-rarity или из текста "Rarity - X" внутри .itembody
         let rarity = card.getAttribute('data-rarity') || '';
         if (!rarity) {
             const rMatch = flatBody.match(/Rarity\\s*[-:]\\s*([^\\s|]+)/i);
             if (rMatch) rarity = rMatch[1].trim();
         }
-
-        // Состав или происхождение (для evos/events записываем Origin, если нет Contains)
         let contains = containsEl ? containsEl.innerText.trim() : '';
-        if (!contains && originEl) {
-            contains = 'Origin: ' + originEl.innerText.trim();
-        }
-
+        if (!contains && originEl) contains = 'Origin: ' + originEl.innerText.trim();
         let changeVal = '';
         if (diffEl && pctEl && diffEl !== pctEl) {
             changeVal = `(${diffEl.innerText.trim()}) ${pctEl.innerText.trim()}`;
         } else if (pctEl) {
             changeVal = pctEl.innerText.trim();
         }
-
+        let imgUrl = '';
+        const dataImg = btnEl ? (btnEl.getAttribute('data-image') || '').trim() : '';
+        if (dataImg) {
+            const cleanDataImg = dataImg.replace(/^\\/+/, '');
+            imgUrl = window.location.origin + '/media/' + (cleanDataImg.endsWith('.webp') ? cleanDataImg : cleanDataImg + '.webp');
+        }
         const imgEl = card.querySelector('img.itemimage');
-        let grabId = '', imgUrl = '';
+        let grabId = '';
         if (imgEl) {
             grabId = 'item_' + (uid++);
             imgEl.setAttribute('data-grab-id', grabId);
-            imgUrl = imgEl.currentSrc || imgEl.src || '';
+            if (!imgUrl) {
+                const rawSrc = imgEl.getAttribute('src') || '';
+                if (rawSrc && !rawSrc.includes('N_A.webp')) imgUrl = new URL(rawSrc, window.location.href).href;
+            }
         }
-
-        seen.add(name);
+        seen.add(uniqueKey);
         items.push({
-            grabId, imgUrl, name, value: val, range: rangeVal,
-            demand, rarity, stability, contains, change: changeVal
+            grabId, imgUrl, name: year && !name.includes(year) ? `${name} (${year})` : name,
+            fileBaseName: uniqueKey, value: val, range: rangeVal, demand, rarity, stability, contains, change: changeVal
         });
     }
     return items;
@@ -154,39 +143,44 @@ def scrape():
                     img_rel_path = ""
                     grab_id = it.get("grabId", "")
                     img_url = it.get("imgUrl", "")
-                    if grab_id and "N_A.webp" not in img_url:
-                        fname = f"{safe_name(it['name'])}.webp"
-                        full_img_path = os.path.join(cat_dir, fname)
-                        img_rel_path = f"database/images/{cat}/{fname}"
-                        if not os.path.exists(full_img_path):
+                    base_fn = safe_name(it.get("fileBaseName", it["name"]))
+                    if img_url and "N_A.webp" not in img_url:
+                        fname_webp = f"{base_fn}.webp"
+                        fname_png = f"{base_fn}.png"
+                        full_webp = os.path.join(cat_dir, fname_webp)
+                        full_png = os.path.join(cat_dir, fname_png)
+                        if os.path.exists(full_webp):
+                            img_rel_path = f"database/images/{cat}/{fname_webp}"
+                        elif os.path.exists(full_png):
+                            img_rel_path = f"database/images/{cat}/{fname_png}"
+                        else:
                             saved = False
-                            if img_url.startswith("http"):
+                            for _ in range(2):
                                 b64 = sb.driver.execute_async_script(JS_FETCH_WEBP, img_url)
                                 if b64 and "," in b64:
                                     raw = base64.b64decode(b64.split(",", 1)[1])
                                     if len(raw) > 200:
-                                        with open(full_img_path, "wb") as out:
+                                        with open(full_webp, "wb") as out:
                                             out.write(raw)
+                                        img_rel_path = f"database/images/{cat}/{fname_webp}"
                                         saved = True
-                            if not saved:
+                                        break
+                                time.sleep(0.3)
+                            if not saved and grab_id:
                                 try:
                                     img_el = sb.driver.find_element(By.CSS_SELECTOR, f"img[data-grab-id='{grab_id}']")
                                     sb.execute_script("arguments[0].scrollIntoView({block: 'center'});", img_el)
                                     time.sleep(0.1)
                                     png_bytes = img_el.screenshot_as_png
                                     if png_bytes and len(png_bytes) > 200:
-                                        fname = f"{safe_name(it['name'])}.png"
-                                        full_img_path = os.path.join(cat_dir, fname)
-                                        img_rel_path = f"database/images/{cat}/{fname}"
-                                        with open(full_img_path, "wb") as out:
+                                        with open(full_png, "wb") as out:
                                             out.write(png_bytes)
+                                        img_rel_path = f"database/images/{cat}/{fname_png}"
                                         saved = True
                                 except Exception:
                                     pass
                             if saved:
                                 imgs_cnt += 1
-                            else:
-                                img_rel_path = ""
                     rows.append([cat, it["name"], it["value"], it["range"], it["demand"], it["rarity"], it["stability"], it["contains"], it["change"], img_rel_path])
             except Exception as e:
                 print(f"Ошибка {cat}: {e}", flush=True)
