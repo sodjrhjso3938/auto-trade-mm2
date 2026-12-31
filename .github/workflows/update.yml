@@ -1,8 +1,8 @@
-name: Hourly MM2 Update
+name: MM2 Values Update
 
 on:
   schedule:
-    - cron: '15 * * * *'
+    - cron: "23 */2 * * *"
   workflow_dispatch:
 
 permissions:
@@ -56,4 +56,3 @@ jobs:
           touch database/data.json
           git add database/
           git diff --quiet && git diff --staged --quiet || (git commit -m "Update MM2 database and images" && git push)
-
