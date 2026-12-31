@@ -3,7 +3,8 @@ from unittest.mock import MagicMock
 sys.modules["pyautogui"] = MagicMock()
 sys.modules["mouseinfo"] = MagicMock()
 
-import base64, json, os, re, subprocess, time
+import base64, io, json, os, re, subprocess, time
+from PIL import Image
 from selenium.webdriver.common.by import By
 from seleniumbase import SB
 
@@ -26,18 +27,13 @@ return (() => {
         const headEl = card.querySelector('.itemhead');
         const btnEl = card.querySelector('button[data-name]');
         const cellEl = card.querySelector('.itemcell, .itemcell-exp');
-
-        // Берем полное уникальное имя (из data-name с тегом ивента/года или из заголовка)
         const rawTitle = (linkEl ? linkEl.innerText : (headEl ? headEl.innerText : '')).trim();
         const fullBtnName = btnEl ? (btnEl.getAttribute('data-name') || '').trim() : '';
         const displayName = fullBtnName || rawTitle;
         if (!displayName) continue;
-
-        // Уникальный ID карточки на сайте (например, Stickers_2025_Thanksgiving) — гарантирует 0 перезаписей
         const cellId = cellEl ? (cellEl.getAttribute('id') || '').trim() : '';
         const uniqueId = cellId || `${displayName}_${uid}`;
         if (seen.has(uniqueId)) continue;
-
         const bodyEl = card.querySelector('.itembody');
         const flatBody = (bodyEl ? bodyEl.innerText : '').replace(/\\s+/g, ' ');
         const valEl = card.querySelector('.itemvalue');
@@ -47,7 +43,6 @@ return (() => {
         const originEl = card.querySelector('.itemorigin');
         const pctEl = card.querySelector('.sv-pctchange');
         const diffEl = card.querySelector('[class*="sv-diff-"]');
-
         const val = valEl ? valEl.innerText.trim() : (card.getAttribute('data-value') || '');
         const rangeVal = rangeEl ? rangeEl.innerText.trim() : '';
         const stability = stabEl ? stabEl.innerText.trim() : (card.getAttribute('data-stability') || '');
@@ -65,7 +60,6 @@ return (() => {
         } else if (pctEl) {
             changeVal = pctEl.innerText.trim();
         }
-
         let imgUrl = '';
         const dataImg = btnEl ? (btnEl.getAttribute('data-image') || '').trim() : '';
         if (dataImg) {
@@ -82,7 +76,6 @@ return (() => {
                 if (rawSrc && !rawSrc.includes('N_A.webp')) imgUrl = new URL(rawSrc, window.location.href).href;
             }
         }
-
         seen.add(uniqueId);
         items.push({
             grabId, imgUrl, name: displayName, fileBaseName: uniqueId,
@@ -157,13 +150,9 @@ def scrape():
                     img_url = it.get("imgUrl", "")
                     base_fn = safe_name(it.get("fileBaseName", it["name"]))
                     if img_url and "N_A.webp" not in img_url:
-                        fname_webp = f"{base_fn}.webp"
                         fname_png = f"{base_fn}.png"
-                        full_webp = os.path.join(cat_dir, fname_webp)
                         full_png = os.path.join(cat_dir, fname_png)
-                        if os.path.exists(full_webp):
-                            img_rel_path = f"database/images/{cat}/{fname_webp}"
-                        elif os.path.exists(full_png):
+                        if os.path.exists(full_png):
                             img_rel_path = f"database/images/{cat}/{fname_png}"
                         else:
                             saved = False
@@ -172,9 +161,9 @@ def scrape():
                                 if b64 and "," in b64:
                                     raw = base64.b64decode(b64.split(",", 1)[1])
                                     if len(raw) > 200:
-                                        with open(full_webp, "wb") as out:
-                                            out.write(raw)
-                                        img_rel_path = f"database/images/{cat}/{fname_webp}"
+                                        im = Image.open(io.BytesIO(raw)).convert("RGBA")
+                                        im.save(full_png, "PNG")
+                                        img_rel_path = f"database/images/{cat}/{fname_png}"
                                         saved = True
                                         break
                                 time.sleep(0.3)
@@ -200,7 +189,7 @@ def scrape():
         db_file = os.path.join("database", "data.json")
         with open(db_file, "w", encoding="utf-8") as f:
             json.dump(rows, f, ensure_ascii=False, indent=2)
-        print(f"✅ Готово: {len(rows)} шт. в {db_file}, новых фото: {imgs_cnt}", flush=True)
+        print(f"✅ Готово: {len(rows)} шт. в {db_file}, новых PNG фото: {imgs_cnt}", flush=True)
 
 if __name__ == "__main__":
     scrape()
